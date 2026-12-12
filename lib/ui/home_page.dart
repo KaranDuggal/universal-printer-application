@@ -1,8 +1,8 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/print_options.dart';
 import '../services/gs_service.dart';
@@ -34,6 +34,9 @@ class _HomePageState extends State<HomePage> {
   String? _error;
   String? _success;
 
+  /// Rolling in-app log, copied with the error so problems can be reported.
+  final List<String> _logs = <String>[];
+
   PrinterInfo? _printer;
   String? _printerError;
   bool _checkingPrinter = false;
@@ -52,14 +55,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _bootstrap() async {
+    _log('App started');
     final tools = await GhostscriptService.checkTools();
     if (!mounted) return;
     final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
     if (missing.isNotEmpty) {
+      _log('Missing tools: ${missing.join(', ')}');
       setState(() => _error =
           'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.');
       return;
     }
+    _log('Ghostscript and poppler found');
     await _probe();
   }
 
@@ -68,12 +74,17 @@ class _HomePageState extends State<HomePage> {
       _checkingPrinter = true;
       _printerError = null;
     });
+    _log('Checking printer at ${_options.printerUri}');
     try {
       final info = await _service.probe(_options);
       if (!mounted) return;
+      _log(
+        'Printer online: ${info.makeAndModel} · ${info.state} (${info.reasons})',
+      );
       setState(() => _printer = info);
     } catch (e) {
       if (!mounted) return;
+      _log('Printer check failed: ${_friendly(e)}');
       setState(() {
         _printer = null;
         _printerError = _friendly(e);
@@ -93,9 +104,12 @@ class _HomePageState extends State<HomePage> {
 
     final file = File(picked.path);
     if (!await file.exists()) {
+      _log('File not found: ${picked.path}');
       setState(() => _error = 'Could not open that file.');
       return;
     }
+
+    _log('Selected file: ${picked.name}');
 
     setState(() {
       _file = file;
@@ -110,6 +124,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final length = await file.length();
       if (!mounted) return;
+      _log('File size: ${_humanSize(length)}');
       setState(() => _fileSize = length);
     } catch (_) {}
 
@@ -125,8 +140,10 @@ class _HomePageState extends State<HomePage> {
     });
     try {
       final previousCount = _pageCount;
+      _log('Loading preview · ${_settingsSummary()}');
       final outcome = await _service.preview(input: _file!, options: _options);
       if (!mounted) return;
+      _log('Loaded ${outcome.pageCount} page(s)');
       setState(() {
         _preview = outcome.pngBytes;
         _pageCount = outcome.pageCount;
@@ -138,6 +155,7 @@ class _HomePageState extends State<HomePage> {
       });
     } catch (e) {
       if (!mounted) return;
+      _log('Preview failed: ${_friendly(e)}');
       setState(() => _error = _friendly(e));
     } finally {
       if (mounted) {
@@ -158,17 +176,31 @@ class _HomePageState extends State<HomePage> {
       _stage = 'Starting...';
     });
     try {
+      _log(
+        'Print requested · ${_selectedPages.length} page(s) selected · '
+        '${_settingsSummary()}',
+      );
+      var lastStage = '';
       final outcome = await _service.print(
         input: _file!,
         options: _options,
         pages: _selectedPages,
         onStage: (stage) {
+          if (stage != lastStage) {
+            lastStage = stage;
+            _log(stage);
+          }
           if (mounted) setState(() => _stage = stage);
         },
       );
       if (!mounted) return;
       final jobId = outcome.response.integer('job-id');
       final order = outcome.order.join(', ');
+      _log(
+        'Job sent${jobId != null ? ' #$jobId' : ''} · '
+        '${outcome.pageCount} page(s) · order ${outcome.order.first}..'
+        '${outcome.order.last}',
+      );
       setState(() {
         _success = 'Sent ${outcome.pageCount} page(s)'
             '${jobId != null ? ' · job #$jobId' : ''}.\n'
@@ -177,6 +209,7 @@ class _HomePageState extends State<HomePage> {
       await _probe();
     } catch (e) {
       if (!mounted) return;
+      _log('Print failed: ${_friendly(e)}');
       setState(() => _error = _friendly(e));
     } finally {
       if (mounted) {
@@ -771,6 +804,17 @@ class _HomePageState extends State<HomePage> {
                         ),
                   ),
                 ),
+                if (error != null)
+                  IconButton(
+                    onPressed: _copyError,
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    color: scheme.error,
+                    tooltip: 'Copy error and logs',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 32, minHeight: 32),
+                  ),
               ],
             ),
           ),
@@ -959,6 +1003,8 @@ class _HomePageState extends State<HomePage> {
         textColor: scheme.onErrorContainer,
         icon: Icons.error_outline_rounded,
         text: _error!,
+        copyTooltip: 'Copy error and logs',
+        onCopy: _copyError,
       );
     } else if (_success != null) {
       message = _Banner(
@@ -1060,6 +1106,117 @@ class _HomePageState extends State<HomePage> {
       return '${(bytes / 1024).toStringAsFixed(0)} KB';
     }
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  void _log(String message) {
+    final now = DateTime.now();
+    final stamp = [now.hour, now.minute, now.second]
+        .map((v) => v.toString().padLeft(2, '0'))
+        .join(':');
+    _logs.add('$stamp  $message');
+    if (_logs.length > 400) {
+      _logs.removeRange(0, _logs.length - 400);
+    }
+  }
+
+  String _settingsSummary() {
+    final options = _options;
+    return [
+      options.paper.label,
+      options.colorMode.label,
+      '${options.quality.label} ${options.dpi} dpi',
+      '${options.copies} ${options.copies == 1 ? 'copy' : 'copies'}',
+      options.selection.label,
+      if (options.pageRange.trim().isNotEmpty)
+        'range ${options.pageRange.trim()}',
+      options.reverse ? 'reverse order' : 'normal order',
+    ].join(' · ');
+  }
+
+  /// Compresses consecutive pages so "2, 4, 6" stays readable while long
+  /// runs like "1-40" don't flood the report.
+  String _compactPages(List<int> pages) {
+    final buffer = StringBuffer();
+    var index = 0;
+    while (index < pages.length) {
+      var end = index;
+      while (end + 1 < pages.length && pages[end + 1] == pages[end] + 1) {
+        end++;
+      }
+      if (buffer.isNotEmpty) buffer.write(', ');
+      if (end - index >= 2) {
+        buffer.write('${pages[index]}-${pages[end]}');
+      } else {
+        buffer.write(pages.sublist(index, end + 1).join(', '));
+      }
+      index = end + 1;
+    }
+    return buffer.toString();
+  }
+
+  /// Everything needed to report a problem: the error, current settings and
+  /// the in-app log.
+  String _diagnostics() {
+    final buffer = StringBuffer()
+      ..writeln('MyPrinter error report')
+      ..writeln('Time: ${DateTime.now().toIso8601String()}')
+      ..writeln();
+    if (_error != null) {
+      buffer
+        ..writeln('Error: $_error')
+        ..writeln();
+    }
+    buffer
+      ..writeln('Printer: ${_options.printerUri}')
+      ..writeln('Secure: ${_options.secure ? 'IPPS (TLS)' : 'IPP (plain)'}');
+    if (_printer != null) {
+      buffer.writeln(
+        'Printer state: ${_printer!.state} · ${_printer!.reasons} · '
+        '${_printer!.makeAndModel}',
+      );
+    } else if (_printerError != null) {
+      buffer.writeln('Printer probe: $_printerError');
+    }
+    if (_fileName != null) {
+      final size = _fileSize;
+      buffer.writeln(
+        'File: $_fileName${size != null ? ' (${_humanSize(size)})' : ''}',
+      );
+    }
+    if (_pageCount != null) {
+      buffer.writeln(
+        'Pages: $_pageCount total · ${_selectedPages.length} selected',
+      );
+      final selected = _selectedPages.toList()..sort();
+      if (selected.isNotEmpty) {
+        buffer.writeln('Selected: ${_compactPages(selected)}');
+      }
+    }
+    buffer
+      ..writeln('Settings: ${_settingsSummary()}')
+      ..writeln()
+      ..writeln('Logs:');
+    if (_logs.isEmpty) {
+      buffer.writeln('(no logs)');
+    } else {
+      for (final line in _logs) {
+        buffer.writeln(line);
+      }
+    }
+    return buffer.toString();
+  }
+
+  Future<void> _copyError() async {
+    await Clipboard.setData(ClipboardData(text: _diagnostics()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Error and logs copied to clipboard'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 }
 
@@ -1170,12 +1327,16 @@ class _Banner extends StatelessWidget {
     required this.textColor,
     required this.icon,
     required this.text,
+    this.onCopy,
+    this.copyTooltip,
   });
 
   final Color color;
   final Color textColor;
   final IconData icon;
   final String text;
+  final VoidCallback? onCopy;
+  final String? copyTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -1197,6 +1358,18 @@ class _Banner extends StatelessWidget {
               style: TextStyle(color: textColor, fontSize: 13),
             ),
           ),
+          if (onCopy != null) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              onPressed: onCopy,
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              color: textColor,
+              tooltip: copyTooltip ?? 'Copy',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            ),
+          ],
         ],
       ),
     );

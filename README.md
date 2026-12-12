@@ -125,6 +125,10 @@ fvm flutter test
 
 The **Print order** card always shows exactly which pages will be sent, in order.
 
+If something fails, the red error box has a **copy** icon next to the message.
+It copies the error, the current printer/settings details and the recent app
+log, ready to paste into a bug report.
+
 ---
 
 ## Troubleshooting
@@ -147,6 +151,7 @@ The **Print order** card always shows exactly which pages will be sent, in order
 - [x] Reverse order, true grayscale, page range, odd/even, paper sizes, copies
 - [x] Photo support (JPG/PNG → PDF)
 - [x] Per-page checkbox picker (resume partially printed jobs)
+- [x] Copy error + in-app logs to clipboard for easy reporting
 - [ ] "Print test page" button in the UI
 - [ ] mDNS/Bonjour printer discovery (no manual IP)
 - [ ] Windows / macOS builds (reuse Ghostscript)
