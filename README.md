@@ -1,0 +1,159 @@
+# MyPrinter
+
+A cross-platform desktop printing app (Flutter) that talks **directly to a network
+printer over IPP/IPPS** — no CUPS queue, no print server, no cloud relay.
+
+Built first for Linux + the **EPSON L3250 Series** at `192.168.18.45`, but the
+same Dart core is ready to compile for Windows, macOS, Android and iOS.
+
+---
+
+## Why this app exists
+
+The system print dialog and Chrome had three problems on this printer:
+
+| Problem | Cause | How MyPrinter fixes it |
+|---|---|---|
+| Pages come out in reverse order | The printer ejects face-up with `stackingorder=lastToFirst`, so pages sent 1→N stack backwards | Sends pages **N→1** (or any custom order) |
+| No working black & white option | Chrome hides/mishandles the CUPS/PPD colour switch | Renders the job in **true grayscale** and sends `print-color-mode=monochrome` |
+| No reverse option in Chrome | The browser dialog is too limited | Built-in **reverse**, **odd/even**, and **page range** controls |
+
+Everything is done in-app: PDF/image → PWG raster → direct IPP. The app controls
+page order, colour, media size and scaling itself.
+
+---
+
+## Architecture
+
+```
+ PDF / JPG / PNG
+       │
+       ▼
+ ┌───────────────┐   ┌──────────────────┐   ┌─────────────────┐
+ │  Flutter UI   │──▶│  Print pipeline  │──▶│  IPP client     │──▶ EPSON L3250
+ │  Linux now    │   │  Ghostscript →   │   │  IPPS/TLS on    │    (direct,
+ │  Win/Mac/     │   │  PWG raster      │   │  port 631       │     no server)
+ │  Android/iOS  │   └──────────────────┘   └─────────────────┘
+ └───────────────┘
+```
+
+- **No server / bridge**: the app is the only thing between the device and the printer.
+- **Same Wi-Fi required**: the device and printer must be on the same LAN.
+- The printer advertises IPP 1.1/2.0 and accepts `image/pwg-raster`.
+
+Project layout:
+
+```
+lib/
+  main.dart                     app shell + theme
+  models/print_options.dart     paper sizes, colour, order logic (unit-tested)
+  services/
+    ipp_client.dart             minimal IPP client (TLS, attributes, jobs)
+    gs_service.dart             PDF page reorder + Ghostscript → PWG + previews
+    image_to_pdf.dart           photos → single-page PDF (self-contained writer)
+    print_service.dart          end-to-end workflow
+  ui/home_page.dart             the whole UI
+tool/
+  verify.dart                   pipeline self-test (no paper)
+  print_test.dart               real one-page test print
+```
+
+---
+
+## Requirements
+
+- Flutter **3.41.7** (managed by FVM — `.fvmrc` is committed)
+- Ghostscript (`gs`) with the `pwgraster` device
+- poppler-utils (`pdfinfo`, `pdfseparate`, `pdfunite`, `pdftoppm`)
+
+On Ubuntu/Debian:
+
+```bash
+sudo apt install ghostscript poppler-utils
+```
+
+Check everything:
+
+```bash
+fvm flutter doctor -v
+```
+
+---
+
+## Run
+
+```bash
+cd myprinter
+fvm flutter run -d linux
+```
+
+Build a release:
+
+```bash
+fvm flutter build linux --release
+./build/linux/x64/release/bundle/myprinter
+```
+
+### Self-tests
+
+```bash
+# Full pipeline (PDF → reverse + B&W → PWG → IPP Validate). Uses NO paper.
+fvm dart run tool/verify.dart
+
+# Real one-page print (uses one sheet).
+fvm dart run tool/print_test.dart
+
+# Unit tests for page-order logic.
+fvm flutter test
+```
+
+---
+
+## Using the app
+
+1. **Choose a PDF or photo** (JPG/PNG).
+2. Confirm the printer IP (default `192.168.18.45`, port `631`, path `/ipp/print`)
+   and press **Test** — it should show *EPSON L3250 Series — idle*.
+3. Pick **paper size**, **Color / Black & White**, **copies**.
+4. Leave **Reverse page order** on for this printer (face-up tray).
+5. Optionally set a **page range** (`1-3, 5, 8-10`) and **odds/evens**.
+6. In **Pages to print**, every page is a checkbox. The filter sets the initial
+   ticks; tap any page to include or exclude it. This is how you resume a
+   half-finished job: choose *Even*, then untick the pages that already printed.
+   Changing the filter or range resets the ticks. The selection is per session.
+7. Press **Print**.
+
+The **Print order** card always shows exactly which pages will be sent, in order.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `HTTP 426 Upgrade Required` | The printer requires TLS; the client uses IPPS. Keep **Secure connection (IPPS/TLS)** on. |
+| `... printer requires a secure (TLS) connection` | Older builds hid the real upload error behind this. The app now reports the actual cause. Large scanned jobs upload slowly (~0.4 MB/s), so the print timeout is 5 minutes — keep the app open and don't press Print twice. |
+| Print takes a long time | Uploading a big raster is slow on this printer. A 52-page B&W scan is ~7 MB and takes ~20 s. Colour/600 dpi jobs are several times larger. |
+| `client-error-bad-request` | Usually a malformed attribute. `print-quality` must be an IPP **enum** (handled in `ipp_client.dart`). |
+| `Missing required tools` | Install Ghostscript and poppler-utils (see above). |
+| `Could not reach printer` | Device and printer must be on the same Wi-Fi. Check the IP with `ipptool -tv ipps://<ip>:631/ipp/print get-printer-attributes.test`. |
+| Prints but wrong colour | Ensure **Black & White** is selected; the job is rendered to grayscale *and* flagged `monochrome`. |
+
+---
+
+## Roadmap
+
+- [x] Linux desktop MVP with direct IPPS
+- [x] Reverse order, true grayscale, page range, odd/even, paper sizes, copies
+- [x] Photo support (JPG/PNG → PDF)
+- [x] Per-page checkbox picker (resume partially printed jobs)
+- [ ] "Print test page" button in the UI
+- [ ] mDNS/Bonjour printer discovery (no manual IP)
+- [ ] Windows / macOS builds (reuse Ghostscript)
+- [ ] Android / iOS: bundle a rasterizer (pdfium/MuPDF) so mobile needs no OS print dialog
+- [ ] Duplex + borderless options where the printer supports them
+
+> **Mobile note:** Android/iOS cannot send arbitrary IPP from the system dialog, but
+> this app *is* the IPP client, so it can print directly once a bundled PDF
+> rasterizer is added. iOS App Store review may require justification for direct
+> IPP; sideloading/enterprise distribution always works.

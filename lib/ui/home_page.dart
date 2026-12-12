@@ -1,0 +1,1204 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+
+import '../models/print_options.dart';
+import '../services/gs_service.dart';
+import '../services/print_service.dart';
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  final PrintService _service = PrintService();
+  final TextEditingController _hostController =
+      TextEditingController(text: '192.168.18.45');
+  final TextEditingController _rangeController = TextEditingController();
+
+  PrintOptions _options = const PrintOptions();
+  File? _file;
+  String? _fileName;
+  int? _fileSize;
+  int? _pageCount;
+  Uint8List? _preview;
+  final Set<int> _selectedPages = <int>{};
+
+  bool _busy = false;
+  String _stage = '';
+  String? _error;
+  String? _success;
+
+  PrinterInfo? _printer;
+  String? _printerError;
+  bool _checkingPrinter = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _hostController.dispose();
+    _rangeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    final tools = await GhostscriptService.checkTools();
+    if (!mounted) return;
+    final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
+    if (missing.isNotEmpty) {
+      setState(() => _error =
+          'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.');
+      return;
+    }
+    await _probe();
+  }
+
+  Future<void> _probe() async {
+    setState(() {
+      _checkingPrinter = true;
+      _printerError = null;
+    });
+    try {
+      final info = await _service.probe(_options);
+      if (!mounted) return;
+      setState(() => _printer = info);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _printer = null;
+        _printerError = _friendly(e);
+      });
+    } finally {
+      if (mounted) setState(() => _checkingPrinter = false);
+    }
+  }
+
+  Future<void> _pickFile() async {
+    const group = XTypeGroup(
+      label: 'PDF or photo',
+      extensions: ['pdf', 'jpg', 'jpeg', 'png'],
+    );
+    final picked = await openFile(acceptedTypeGroups: const [group]);
+    if (picked == null) return;
+
+    final file = File(picked.path);
+    if (!await file.exists()) {
+      setState(() => _error = 'Could not open that file.');
+      return;
+    }
+
+    setState(() {
+      _file = file;
+      _fileName = picked.name;
+      _preview = null;
+      _pageCount = null;
+      _selectedPages.clear();
+      _error = null;
+      _success = null;
+    });
+
+    try {
+      final length = await file.length();
+      if (!mounted) return;
+      setState(() => _fileSize = length);
+    } catch (_) {}
+
+    await _loadPreview();
+  }
+
+  Future<void> _loadPreview() async {
+    if (_file == null) return;
+    setState(() {
+      _busy = true;
+      _stage = 'Loading preview...';
+      _error = null;
+    });
+    try {
+      final previousCount = _pageCount;
+      final outcome = await _service.preview(input: _file!, options: _options);
+      if (!mounted) return;
+      setState(() {
+        _preview = outcome.pngBytes;
+        _pageCount = outcome.pageCount;
+        if (previousCount != outcome.pageCount) {
+          _selectedPages
+            ..clear()
+            ..addAll(_options.filterPages(outcome.pageCount));
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _friendly(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _stage = '';
+        });
+      }
+    }
+  }
+
+  Future<void> _print() async {
+    if (_file == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _success = null;
+      _stage = 'Starting...';
+    });
+    try {
+      final outcome = await _service.print(
+        input: _file!,
+        options: _options,
+        pages: _selectedPages,
+        onStage: (stage) {
+          if (mounted) setState(() => _stage = stage);
+        },
+      );
+      if (!mounted) return;
+      final jobId = outcome.response.integer('job-id');
+      final order = outcome.order.join(', ');
+      setState(() {
+        _success = 'Sent ${outcome.pageCount} page(s)'
+            '${jobId != null ? ' · job #$jobId' : ''}.\n'
+            'Page order: $order';
+      });
+      await _probe();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _friendly(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _stage = '';
+        });
+      }
+    }
+  }
+
+  void _update(PrintOptions next) {
+    final filtersChanged = next.selection != _options.selection ||
+        next.pageRange != _options.pageRange;
+    setState(() {
+      _options = next;
+      if (filtersChanged && _pageCount != null) {
+        // Filter/range changes reset the manual page selection.
+        _selectedPages
+          ..clear()
+          ..addAll(_options.filterPages(_pageCount!));
+      }
+    });
+  }
+
+  List<int> _orderedSelection() {
+    final sorted = _selectedPages.toList()..sort();
+    return _options.reverse ? sorted.reversed.toList() : sorted;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildHeader(context, scheme),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1240),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final wide = constraints.maxWidth >= 940;
+                        final left = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildFileCard(context, scheme),
+                            const SizedBox(height: 16),
+                            if (_pageCount != null) ...[
+                              _buildPagesCard(context, scheme),
+                              const SizedBox(height: 16),
+                            ],
+                            _buildPreviewCard(context, scheme),
+                            const SizedBox(height: 16),
+                            _buildOrderCard(context, scheme),
+                          ],
+                        );
+                        final right = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildPrinterCard(context, scheme),
+                            const SizedBox(height: 16),
+                            _buildSettingsCard(context, scheme),
+                            const SizedBox(height: 16),
+                            _buildActionCard(context, scheme),
+                          ],
+                        );
+                        if (wide) {
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 3, child: left),
+                              const SizedBox(width: 20),
+                              Expanded(flex: 2, child: right),
+                            ],
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            left,
+                            const SizedBox(height: 16),
+                            right,
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, ColorScheme scheme) {
+    final printer = _printer;
+    final online = printer != null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [scheme.primary, scheme.tertiary],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: const Icon(Icons.print_rounded, color: Colors.white),
+          ),
+          const SizedBox(width: 14),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'MyPrinter',
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
+                    ),
+              ),
+              Text(
+                'Direct IPP printing · no server',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ),
+          const Spacer(),
+          _PrinterChip(
+            online: online,
+            checking: _checkingPrinter,
+            label: online
+                ? '${printer.makeAndModel} · ${printer.state}'
+                : (_printerError != null ? 'Printer offline' : 'Checking...'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFileCard(BuildContext context, ColorScheme scheme) {
+    final hasFile = _file != null;
+    return _SectionCard(
+      icon: Icons.description_outlined,
+      title: 'Document',
+      trailing: hasFile
+          ? TextButton.icon(
+              onPressed: _busy ? null : _pickFile,
+              icon: const Icon(Icons.swap_horiz, size: 18),
+              label: const Text('Change'),
+            )
+          : null,
+      child: !hasFile
+          ? InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: _busy ? null : _pickFile,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.35),
+                    width: 1.4,
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Icon(Icons.upload_file_rounded,
+                        size: 42, color: scheme.primary),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Choose a PDF or photo',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'PDF · JPG · PNG',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.tonalIcon(
+                      onPressed: _busy ? null : _pickFile,
+                      icon: const Icon(Icons.folder_open_rounded),
+                      label: const Text('Browse files'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : Row(
+              children: [
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(Icons.insert_drive_file_rounded,
+                      color: scheme.primary, size: 30),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _fileName ?? 'Selected file',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          if (_pageCount != null) '$_pageCount pages',
+                          if (_fileSize != null) _humanSize(_fileSize!),
+                        ].join(' · '),
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh preview',
+                  onPressed: _busy ? null : _loadPreview,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildPagesCard(BuildContext context, ColorScheme scheme) {
+    final total = _pageCount;
+    if (total == null) return const SizedBox.shrink();
+    final selected = _selectedPages.length;
+
+    return _SectionCard(
+      icon: Icons.checklist_rounded,
+      title: 'Pages to print',
+      trailing: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: scheme.primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          '$selected of $total',
+          style: TextStyle(
+            color: scheme.primary,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                          _selectedPages.addAll(
+                            List<int>.generate(total, (i) => i + 1),
+                          );
+                        }),
+                child: const Text('Select all'),
+              ),
+              TextButton(
+                onPressed:
+                    _busy ? null : () => setState(_selectedPages.clear),
+                child: const Text('Clear'),
+              ),
+              const Spacer(),
+              Flexible(
+                child: Text(
+                  'Tap a page to include or exclude it',
+                  textAlign: TextAlign.right,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: Scrollbar(
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var page = 1; page <= total; page++)
+                      _pageTile(context, scheme, page),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pageTile(BuildContext context, ColorScheme scheme, int page) {
+    final selected = _selectedPages.contains(page);
+    return MouseRegion(
+      cursor: _busy ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: _busy
+            ? null
+            : () => setState(() {
+                  if (selected) {
+                    _selectedPages.remove(page);
+                  } else {
+                    _selectedPages.add(page);
+                  }
+                }),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: 46,
+          height: 38,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? scheme.primary : Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected ? scheme.primary : scheme.outlineVariant,
+            ),
+          ),
+          child: Text(
+            '$page',
+            style: TextStyle(
+              color: selected ? Colors.white : scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreviewCard(BuildContext context, ColorScheme scheme) {
+    return _SectionCard(
+      icon: Icons.image_outlined,
+      title: 'Preview',
+      child: Container(
+        height: 300,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: const Color(0xFFEDEFF2),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: _preview != null
+            ? InteractiveViewer(
+                maxScale: 4,
+                child: Center(
+                  child: Image.memory(
+                    _preview!,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                  ),
+                ),
+              )
+            : Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.picture_as_pdf_outlined,
+                        size: 38, color: scheme.outline),
+                    const SizedBox(height: 8),
+                    Text(
+                      _file == null
+                          ? 'No document selected'
+                          : (_busy ? 'Generating preview...' : 'No preview'),
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _buildOrderCard(BuildContext context, ColorScheme scheme) {
+    final pages = _pageCount;
+    Widget body;
+    if (pages == null) {
+      body = Text(
+        'Select a document to see the print order.',
+        style: Theme.of(context)
+            .textTheme
+            .bodySmall
+            ?.copyWith(color: scheme.onSurfaceVariant),
+      );
+    } else {
+      final order = _orderedSelection();
+      final shown = order.length <= 16
+          ? order.join('  →  ')
+          : '${order.take(12).join('  →  ')}  →  …  →  ${order.last}';
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            order.isEmpty
+                ? 'No pages selected'
+                : '${order.length} page(s) will be sent in this order:',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (order.isEmpty)
+                Chip(
+                  label: const Text('Empty selection'),
+                  backgroundColor: scheme.errorContainer,
+                )
+              else
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.2)),
+                  ),
+                  child: Text(
+                    shown,
+                    style: const TextStyle(
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (_options.reverse) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(Icons.swap_vert_rounded,
+                    size: 16, color: scheme.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Reversed for the face-up tray, so the stack comes out in reading order.',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: scheme.primary),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      );
+    }
+    return _SectionCard(
+      icon: Icons.format_list_numbered_rounded,
+      title: 'Print order',
+      child: body,
+    );
+  }
+
+  Widget _buildPrinterCard(BuildContext context, ColorScheme scheme) {
+    final printer = _printer;
+    final error = _printerError;
+    return _SectionCard(
+      icon: Icons.print_outlined,
+      title: 'Printer',
+      trailing: TextButton.icon(
+        onPressed: _checkingPrinter ? null : _probe,
+        icon: _checkingPrinter
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.wifi_tethering_rounded, size: 18),
+        label: const Text('Test'),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _hostController,
+            decoration: const InputDecoration(
+              labelText: 'Printer IP address',
+              prefixIcon: Icon(Icons.lan_outlined),
+            ),
+            onChanged: (value) {
+              _update(_options.copyWith(printerHost: value.trim()));
+            },
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: _options.secure,
+            onChanged: _busy
+                ? null
+                : (value) {
+                    _update(_options.copyWith(secure: value));
+                    _probe();
+                  },
+            title: const Text('Secure connection (IPPS/TLS)'),
+            subtitle: Text(
+              'Keep on for this printer. Turn off only if it has no HTTPS support.',
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: printer != null
+                  ? const Color(0xFFE8F5EE)
+                  : (error != null
+                      ? scheme.errorContainer.withValues(alpha: 0.5)
+                      : const Color(0xFFF1F3F5)),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  printer != null
+                      ? Icons.check_circle_rounded
+                      : (error != null
+                          ? Icons.error_outline_rounded
+                          : Icons.hourglass_bottom_rounded),
+                  size: 18,
+                  color: printer != null
+                      ? const Color(0xFF1E7A46)
+                      : (error != null ? scheme.error : scheme.outline),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    printer != null
+                        ? '${printer.makeAndModel} — ${printer.state}'
+                        : (error ?? 'Checking printer...'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: printer != null
+                              ? const Color(0xFF1E7A46)
+                              : (error != null
+                                  ? scheme.error
+                                  : scheme.onSurfaceVariant),
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Talks directly to ${_options.printerUri}',
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsCard(BuildContext context, ColorScheme scheme) {
+    return _SectionCard(
+      icon: Icons.tune_rounded,
+      title: 'Settings',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DropdownButtonFormField<PaperSize>(
+            initialValue: _options.paper,
+            decoration: const InputDecoration(
+              labelText: 'Paper size',
+              prefixIcon: Icon(Icons.crop_portrait_rounded),
+            ),
+            items: [
+              for (final paper in PaperSize.values)
+                DropdownMenuItem(value: paper, child: Text(paper.label)),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value == null) return;
+                    _update(_options.copyWith(paper: value));
+                  },
+          ),
+          const SizedBox(height: 16),
+          _label(context, 'Color'),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<ColorMode>(
+              segments: const [
+                ButtonSegment(
+                  value: ColorMode.color,
+                  icon: Icon(Icons.palette_outlined, size: 18),
+                  label: Text('Color'),
+                ),
+                ButtonSegment(
+                  value: ColorMode.monochrome,
+                  icon: Icon(Icons.contrast_rounded, size: 18),
+                  label: Text('Black & White'),
+                ),
+              ],
+              selected: {_options.colorMode},
+              onSelectionChanged: _busy
+                  ? null
+                  : (selection) {
+                      _update(
+                          _options.copyWith(colorMode: selection.first));
+                    },
+            ),
+          ),
+          const SizedBox(height: 16),
+          _label(context, 'Copies'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _stepButton(
+                icon: Icons.remove_rounded,
+                onTap: _busy || _options.copies <= 1
+                    ? null
+                    : () => _update(
+                        _options.copyWith(copies: _options.copies - 1)),
+              ),
+              Expanded(
+                child: Center(
+                  child: Text(
+                    '${_options.copies}',
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              _stepButton(
+                icon: Icons.add_rounded,
+                onTap: _busy || _options.copies >= 99
+                    ? null
+                    : () => _update(
+                        _options.copyWith(copies: _options.copies + 1)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _options.reverse,
+            onChanged: _busy
+                ? null
+                : (value) => _update(_options.copyWith(reverse: value)),
+            title: const Text('Reverse page order'),
+            subtitle: Text(
+              'Recommended for this printer (face-up tray).',
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          const Divider(height: 28),
+          DropdownButtonFormField<PageSelection>(
+            initialValue: _options.selection,
+            decoration: const InputDecoration(
+              labelText: 'Pages',
+              prefixIcon: Icon(Icons.filter_alt_outlined),
+            ),
+            items: [
+              for (final selection in PageSelection.values)
+                DropdownMenuItem(
+                  value: selection,
+                  child: Text(selection.label),
+                ),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value == null) return;
+                    _update(_options.copyWith(selection: value));
+                  },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _rangeController,
+            decoration: const InputDecoration(
+              labelText: 'Page range (optional)',
+              hintText: 'e.g. 1-3, 5, 8-10',
+              prefixIcon: Icon(Icons.pin_outlined),
+            ),
+            onChanged: (value) =>
+                _update(_options.copyWith(pageRange: value)),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<PrintQuality>(
+            initialValue: _options.quality,
+            decoration: const InputDecoration(
+              labelText: 'Quality',
+              prefixIcon: Icon(Icons.high_quality_outlined),
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: PrintQuality.normal,
+                child: Text('Normal · 300 dpi'),
+              ),
+              DropdownMenuItem(
+                value: PrintQuality.high,
+                child: Text('High · 600 dpi'),
+              ),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value == null) return;
+                    _update(_options.copyWith(
+                      quality: value,
+                      dpi: value == PrintQuality.high ? 600 : 300,
+                    ));
+                  },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionCard(BuildContext context, ColorScheme scheme) {
+    final canPrint = _file != null && !_busy && _selectedPages.isNotEmpty;
+    Widget? message;
+    if (_error != null) {
+      message = _Banner(
+        color: scheme.errorContainer,
+        textColor: scheme.onErrorContainer,
+        icon: Icons.error_outline_rounded,
+        text: _error!,
+      );
+    } else if (_success != null) {
+      message = _Banner(
+        color: const Color(0xFFE8F5EE),
+        textColor: const Color(0xFF14532D),
+        icon: Icons.check_circle_outline_rounded,
+        text: _success!,
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (message != null) ...[
+              message,
+              const SizedBox(height: 16),
+            ],
+            if (_busy)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _stage.isEmpty ? 'Working...' : _stage,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            SizedBox(
+              height: 54,
+              child: FilledButton.icon(
+                onPressed: canPrint ? _print : null,
+                icon: const Icon(Icons.print_rounded),
+                label: Text(
+                  _busy ? 'Working...' : 'Print',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Direct to printer · nothing leaves your network',
+              textAlign: TextAlign.center,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _label(BuildContext context, String text) {
+    return Text(
+      text,
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+    );
+  }
+
+  Widget _stepButton({required IconData icon, VoidCallback? onTap}) {
+    return IconButton.filledTonal(
+      onPressed: onTap,
+      icon: Icon(icon),
+    );
+  }
+
+  String _friendly(Object error) {
+    final text = error.toString();
+    return text.startsWith('Exception: ')
+        ? text.substring('Exception: '.length)
+        : text;
+  }
+
+  String _humanSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.icon,
+    required this.title,
+    required this.child,
+    this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final Widget child;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20, color: scheme.primary),
+                const SizedBox(width: 8),
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const Spacer(),
+                ?trailing,
+              ],
+            ),
+            const SizedBox(height: 16),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PrinterChip extends StatelessWidget {
+  const _PrinterChip({
+    required this.online,
+    required this.checking,
+    required this.label,
+  });
+
+  final bool online;
+  final bool checking;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = online ? const Color(0xFF1E7A46) : scheme.outline;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 360),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (checking)
+            const SizedBox(
+              width: 10,
+              height: 10,
+              child: CircularProgressIndicator(strokeWidth: 1.6),
+            )
+          else
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Banner extends StatelessWidget {
+  const _Banner({
+    required this.color,
+    required this.textColor,
+    required this.icon,
+    required this.text,
+  });
+
+  final Color color;
+  final Color textColor;
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: textColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: textColor, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
