@@ -41,6 +41,17 @@ page order, colour, media size and scaling itself.
 - **Same Wi-Fi required**: the device and printer must be on the same LAN.
 - The printer advertises IPP 1.1/2.0 and accepts `image/pwg-raster`.
 
+### Colour rendering
+
+Ghostscript's built-in `pwgraster` device is **monochrome-only**: it always
+writes 1 bit/pixel with the "Black" colour space and ignores grey/colour options.
+For **Color** jobs the app renders with `ppmraw` and encodes the pages itself as
+`srgb_8` PWG Raster (`cupsColorSpace` 19, 8 bits per colour, 24 bits per pixel)
+in `pwg_encoder.dart`. The printer advertises `srgb_8`, and CUPS' `pwgtopdf`
+filter decodes the result back to the same colour pixels. Multi-page files follow
+the PWG Raster spec: one `RaS2` sync word, then a header + bitmap per page.
+**Black & White** still uses `pwgraster` so uploads stay small.
+
 Project layout:
 
 ```
@@ -50,6 +61,7 @@ lib/
   services/
     ipp_client.dart             minimal IPP client (TLS, attributes, jobs)
     gs_service.dart             PDF page reorder + Ghostscript → PWG + previews
+    pwg_encoder.dart            sRGB PWG Raster encoder (true colour output)
     image_to_pdf.dart           photos → single-page PDF (self-contained writer)
     print_service.dart          end-to-end workflow
   ui/home_page.dart             the whole UI
@@ -63,7 +75,8 @@ tool/
 ## Requirements
 
 - Flutter **3.41.7** (managed by FVM — `.fvmrc` is committed)
-- Ghostscript (`gs`) with the `pwgraster` device
+- Ghostscript (`gs`) — its `pwgraster` device renders B&W, and `ppmraw` feeds the
+  colour encoder
 - poppler-utils (`pdfinfo`, `pdfseparate`, `pdfunite`, `pdftoppm`)
 
 On Ubuntu/Debian:
@@ -100,6 +113,9 @@ fvm flutter build linux --release
 # Full pipeline (PDF → reverse + B&W → PWG → IPP Validate). Uses NO paper.
 fvm dart run tool/verify.dart
 
+# Colour pipeline (PDF → srgb_8 PWG → IPP Validate-Job). Uses NO paper.
+fvm dart run tool/color_verify.dart [file.pdf] [dpi]
+
 # Real one-page print (uses one sheet).
 fvm dart run tool/print_test.dart
 
@@ -123,6 +139,9 @@ fvm flutter test
    Changing the filter or range resets the ticks. The selection is per session.
 7. Press **Print**.
 
+Use the **moon / sun** button in the header to switch between light and dark
+mode. The app remembers your choice and reopens in that mode next time.
+
 The **Print order** card always shows exactly which pages will be sent, in order.
 
 If something fails, the red error box has a **copy** icon next to the message.
@@ -142,6 +161,7 @@ log, ready to paste into a bug report.
 | `Missing required tools` | Install Ghostscript and poppler-utils (see above). |
 | `Could not reach printer` | Device and printer must be on the same Wi-Fi. Check the IP with `ipptool -tv ipps://<ip>:631/ipp/print get-printer-attributes.test`. |
 | Prints but wrong colour | Ensure **Black & White** is selected; the job is rendered to grayscale *and* flagged `monochrome`. |
+| Colour job prints black & white | Fixed: Ghostscript's `pwgraster` device is monochrome-only. Colour jobs now use `ppmraw` + the in-app `srgb_8` encoder (`pwg_encoder.dart`). B&W intentionally stays 1-bit. |
 
 ---
 
@@ -152,6 +172,7 @@ log, ready to paste into a bug report.
 - [x] Photo support (JPG/PNG → PDF)
 - [x] Per-page checkbox picker (resume partially printed jobs)
 - [x] Copy error + in-app logs to clipboard for easy reporting
+- [x] Light / dark mode with the choice remembered between launches
 - [ ] "Print test page" button in the UI
 - [ ] mDNS/Bonjour printer discovery (no manual IP)
 - [ ] Windows / macOS builds (reuse Ghostscript)

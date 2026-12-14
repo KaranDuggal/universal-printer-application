@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../models/print_options.dart';
+import 'pwg_encoder.dart';
 
 class RenderResult {
   RenderResult({
@@ -98,30 +99,82 @@ class GhostscriptService {
     final out = File('${workDir.path}/job.pwg');
     final grayscale = options.colorMode == ColorMode.monochrome;
 
-    final args = <String>[
-      '-q',
-      '-dNOPAUSE',
-      '-dBATCH',
-      '-dSAFER',
-      '-sDEVICE=pwgraster',
-      '-r${options.dpi}',
-      '-dDEVICEWIDTHPOINTS=${options.paper.widthPt.round()}',
-      '-dDEVICEHEIGHTPOINTS=${options.paper.heightPt.round()}',
-      '-dFIXEDMEDIA',
-      '-dPDFFitPage',
-      if (grayscale) ...[
-        '-sColorConversionStrategy=Gray',
-        '-dProcessColorModel=/DeviceGray',
-      ],
-      '-o',
-      out.path,
-      source.path,
-    ];
+    if (grayscale) {
+      // Ghostscript's pwgraster device is 1-bit black only. That is fine for
+      // Black & White and keeps the upload small.
+      final args = <String>[
+        '-q',
+        '-dNOPAUSE',
+        '-dBATCH',
+        '-dSAFER',
+        '-sDEVICE=pwgraster',
+        '-r${options.dpi}',
+        '-dDEVICEWIDTHPOINTS=${options.paper.widthPt.round()}',
+        '-dDEVICEHEIGHTPOINTS=${options.paper.heightPt.round()}',
+        '-dFIXEDMEDIA',
+        '-dPDFFitPage',
+        '-o',
+        out.path,
+        source.path,
+      ];
 
-    final r = await Process.run('gs', args);
-    if (r.exitCode != 0 || !await out.exists()) {
-      throw Exception('Rendering failed: ${_clean(r.stderr)}');
+      final r = await Process.run('gs', args);
+      if (r.exitCode != 0 || !await out.exists()) {
+        throw Exception('Rendering failed: ${_clean(r.stderr)}');
+      }
+    } else {
+      // Colour needs real RGB pixels. The pwgraster device ignores colour
+      // options and always emits 1-bit black, so rasterise to PPM and wrap
+      // the pages as srgb_8 PWG Raster ourselves.
+      final pattern = '${workDir.path}/page-%d.ppm';
+      final args = <String>[
+        '-q',
+        '-dNOPAUSE',
+        '-dBATCH',
+        '-dSAFER',
+        '-sDEVICE=ppmraw',
+        '-r${options.dpi}',
+        '-dDEVICEWIDTHPOINTS=${options.paper.widthPt.round()}',
+        '-dDEVICEHEIGHTPOINTS=${options.paper.heightPt.round()}',
+        '-dFIXEDMEDIA',
+        '-dPDFFitPage',
+        '-o',
+        pattern,
+        source.path,
+      ];
+
+      final r = await Process.run('gs', args);
+      if (r.exitCode != 0) {
+        throw Exception('Rendering failed: ${_clean(r.stderr)}');
+      }
+
+      final pages = <File>[];
+      for (var page = 1; page <= order.length; page++) {
+        final file = File('${workDir.path}/page-$page.ppm');
+        if (!await file.exists()) {
+          throw Exception('Rendering produced no page $page');
+        }
+        pages.add(file);
+      }
+
+      onStage('Encoding ${pages.length} colour page(s)...');
+      await PwgEncoder.encodePpmPages(
+        pages: pages,
+        dpi: options.dpi,
+        pageWidthPt: options.paper.widthPt.round(),
+        pageHeightPt: options.paper.heightPt.round(),
+        output: out,
+      );
+
+      for (final page in pages) {
+        try {
+          await page.delete();
+        } catch (_) {
+          // Best effort: the work directory is removed anyway.
+        }
+      }
     }
+
     final size = await out.length();
     if (size == 0) {
       throw Exception('Rendering produced an empty document');

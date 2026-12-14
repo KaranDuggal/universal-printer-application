@@ -9,7 +9,10 @@ import '../services/gs_service.dart';
 import '../services/print_service.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.onToggleTheme});
+
+  /// Switches between light and dark mode; the parent persists the choice.
+  final VoidCallback? onToggleTheme;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -314,6 +317,7 @@ class _HomePageState extends State<HomePage> {
   Widget _buildHeader(BuildContext context, ColorScheme scheme) {
     final printer = _printer;
     final online = printer != null;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
       child: Row(
@@ -329,7 +333,7 @@ class _HomePageState extends State<HomePage> {
               ),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: const Icon(Icons.print_rounded, color: Colors.white),
+            child: Icon(Icons.print_rounded, color: scheme.onPrimary),
           ),
           const SizedBox(width: 14),
           Column(
@@ -350,13 +354,32 @@ class _HomePageState extends State<HomePage> {
               ),
             ],
           ),
-          const Spacer(),
-          _PrinterChip(
-            online: online,
-            checking: _checkingPrinter,
-            label: online
-                ? '${printer.makeAndModel} · ${printer.state}'
-                : (_printerError != null ? 'Printer offline' : 'Checking...'),
+          Expanded(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  onPressed: widget.onToggleTheme,
+                  tooltip:
+                      isDark ? 'Switch to light mode' : 'Switch to dark mode',
+                  icon: Icon(
+                    isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: _PrinterChip(
+                    online: online,
+                    checking: _checkingPrinter,
+                    label: online
+                        ? '${printer.makeAndModel} · ${printer.state}'
+                        : (_printerError != null
+                            ? 'Printer offline'
+                            : 'Checking...'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -566,7 +589,7 @@ class _HomePageState extends State<HomePage> {
           height: 38,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: selected ? scheme.primary : Colors.white,
+            color: selected ? scheme.primary : scheme.surface,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: selected ? scheme.primary : scheme.outlineVariant,
@@ -575,7 +598,7 @@ class _HomePageState extends State<HomePage> {
           child: Text(
             '$page',
             style: TextStyle(
-              color: selected ? Colors.white : scheme.onSurfaceVariant,
+              color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
               fontSize: 13,
             ),
@@ -593,7 +616,7 @@ class _HomePageState extends State<HomePage> {
         height: 300,
         width: double.infinity,
         decoration: BoxDecoration(
-          color: const Color(0xFFEDEFF2),
+          color: scheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(16),
         ),
         clipBehavior: Clip.antiAlias,
@@ -720,6 +743,7 @@ class _HomePageState extends State<HomePage> {
   Widget _buildPrinterCard(BuildContext context, ColorScheme scheme) {
     final printer = _printer;
     final error = _printerError;
+    final online = _onlinePalette(scheme);
     return _SectionCard(
       icon: Icons.print_outlined,
       title: 'Printer',
@@ -769,10 +793,10 @@ class _HomePageState extends State<HomePage> {
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: printer != null
-                  ? const Color(0xFFE8F5EE)
+                  ? online.background
                   : (error != null
                       ? scheme.errorContainer.withValues(alpha: 0.5)
-                      : const Color(0xFFF1F3F5)),
+                      : scheme.surfaceContainerHighest),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
@@ -785,7 +809,7 @@ class _HomePageState extends State<HomePage> {
                           : Icons.hourglass_bottom_rounded),
                   size: 18,
                   color: printer != null
-                      ? const Color(0xFF1E7A46)
+                      ? online.foreground
                       : (error != null ? scheme.error : scheme.outline),
                 ),
                 const SizedBox(width: 8),
@@ -796,7 +820,7 @@ class _HomePageState extends State<HomePage> {
                         : (error ?? 'Checking printer...'),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: printer != null
-                              ? const Color(0xFF1E7A46)
+                              ? online.foreground
                               : (error != null
                                   ? scheme.error
                                   : scheme.onSurfaceVariant),
@@ -1007,9 +1031,10 @@ class _HomePageState extends State<HomePage> {
         onCopy: _copyError,
       );
     } else if (_success != null) {
+      final success = _successPalette(scheme);
       message = _Banner(
-        color: const Color(0xFFE8F5EE),
-        textColor: const Color(0xFF14532D),
+        color: success.background,
+        textColor: success.foreground,
         icon: Icons.check_circle_outline_rounded,
         text: _success!,
       );
@@ -1220,6 +1245,34 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+/// Green "success" colours that stay readable in both themes.
+({Color background, Color foreground}) _successPalette(ColorScheme scheme) {
+  if (scheme.brightness == Brightness.dark) {
+    return (
+      background: const Color(0xFF16301F),
+      foreground: const Color(0xFF9BE3B8),
+    );
+  }
+  return (
+    background: const Color(0xFFE8F5EE),
+    foreground: const Color(0xFF14532D),
+  );
+}
+
+/// Green "printer online" colours that stay readable in both themes.
+({Color background, Color foreground}) _onlinePalette(ColorScheme scheme) {
+  if (scheme.brightness == Brightness.dark) {
+    return (
+      background: const Color(0xFF16301F),
+      foreground: const Color(0xFF7FD1A0),
+    );
+  }
+  return (
+    background: const Color(0xFFE8F5EE),
+    foreground: const Color(0xFF1E7A46),
+  );
+}
+
 class _SectionCard extends StatelessWidget {
   const _SectionCard({
     required this.icon,
@@ -1279,12 +1332,13 @@ class _PrinterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final color = online ? const Color(0xFF1E7A46) : scheme.outline;
+    final onlineColor = _onlinePalette(scheme).foreground;
+    final color = online ? onlineColor : scheme.outline;
     return Container(
       constraints: const BoxConstraints(maxWidth: 360),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: scheme.surface,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: scheme.outlineVariant),
       ),
