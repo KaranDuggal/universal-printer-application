@@ -1,0 +1,54 @@
+name: universal-printer
+title: Universal Printer Application
+version: "1.0.0"
+summary: Print directly to network printers over IPP
+description: |
+  Universal Printer Application prints PDF and image files directly to
+  network printers using IPP/IPPS, without a print server or cloud relay.
+
+  Features:
+  - Direct IPP/IPPS printing (tested with the EPSON L3250 Series)
+  - Page range, odd/even filters, manual page selection and reverse order
+  - True colour output and real black & white rendering
+  - Paper size, copies and print quality control
+  - Light and dark themes
+
+base: core24
+confinement: strict
+grade: stable
+icon: snap/gui/universal-printer.png
+
+apps:
+  universal-printer:
+    command: bin/run-universal-printer
+    extensions: [gnome]
+    plugs:
+      - home
+      - network
+      - removable-media
+    desktop: snap/gui/universal-printer.desktop
+
+parts:
+  universal-printer:
+    source: .
+    plugin: flutter
+    flutter-channel: stable
+    flutter-target: lib/main.dart
+    stage-packages:
+      - debianutils
+      - ghostscript
+      - poppler-utils
+    override-build: |
+      # The local source copy includes the host build/ and .dart_tool/
+      # directories. Their CMake/pub caches contain host paths and break the
+      # build inside the container, so throw them away first.
+      rm -rf build .dart_tool
+      craftctl default
+
+  launcher:
+    plugin: dump
+    source: snap/local
+    organize:
+      run-universal-printer: bin/run-universal-printer
+    stage:
+      - bin/run-universal-printer

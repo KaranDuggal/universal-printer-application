@@ -32,7 +32,7 @@ class _MyPrinterAppState extends State<MyPrinterApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'MyPrinter',
+      title: 'Universal Printer Application',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),

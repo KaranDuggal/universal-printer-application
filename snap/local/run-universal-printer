@@ -1,0 +1,26 @@
+#!/bin/sh
+# Launcher for the Universal Printer Application snap.
+#
+# The app calls Ghostscript and poppler-utils, which are bundled inside the
+# snap. Ghostscript was compiled to look for its resource files under
+# /usr/share/ghostscript, so point GS_LIB at the copies inside $SNAP.
+
+set -eu
+
+# Make bundled tools (gs, pdfinfo, pdfseparate, pdfunite, pdftoppm, which)
+# available to the app's `which` checks and Process.run calls.
+export PATH="$SNAP/usr/bin:$SNAP/usr/sbin:$SNAP/bin:$PATH"
+
+# Ghostscript's compiled-in resource path does not exist in the snap.
+for init in "$SNAP"/usr/share/ghostscript/*/Resource/Init; do
+  [ -d "$init" ] || continue
+  gs_root=${init%/Resource/Init}
+  export GS_LIB="$init:$gs_root/lib:$gs_root/Resource/Font:$SNAP/usr/share/fonts"
+  break
+done
+
+# Ghostscript and poppler need a writable temporary directory.
+export TMPDIR="${TMPDIR:-$SNAP_USER_COMMON/tmp}"
+mkdir -p "$TMPDIR"
+
+exec "$SNAP/myprinter" "$@"

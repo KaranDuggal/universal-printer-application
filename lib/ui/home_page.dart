@@ -340,7 +340,7 @@ class _HomePageState extends State<HomePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'MyPrinter',
+                'Universal Printer Application',
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
@@ -1183,7 +1183,7 @@ class _HomePageState extends State<HomePage> {
   /// the in-app log.
   String _diagnostics() {
     final buffer = StringBuffer()
-      ..writeln('MyPrinter error report')
+      ..writeln('Universal Printer Application error report')
       ..writeln('Time: ${DateTime.now().toIso8601String()}')
       ..writeln();
     if (_error != null) {

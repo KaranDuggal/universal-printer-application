@@ -1,4 +1,4 @@
-# MyPrinter
+# Universal Printer Application
 
 A cross-platform desktop printing app (Flutter) that talks **directly to a network
 printer over IPP/IPPS** — no CUPS queue, no print server, no cloud relay.
@@ -12,7 +12,7 @@ same Dart core is ready to compile for Windows, macOS, Android and iOS.
 
 The system print dialog and Chrome had three problems on this printer:
 
-| Problem | Cause | How MyPrinter fixes it |
+| Problem | Cause | How the app fixes it |
 |---|---|---|
 | Pages come out in reverse order | The printer ejects face-up with `stackingorder=lastToFirst`, so pages sent 1→N stack backwards | Sends pages **N→1** (or any custom order) |
 | No working black & white option | Chrome hides/mishandles the CUPS/PPD colour switch | Renders the job in **true grayscale** and sends `print-color-mode=monochrome` |
@@ -122,6 +122,28 @@ fvm dart run tool/print_test.dart
 # Unit tests for page-order logic.
 fvm flutter test
 ```
+
+---
+
+## Snap Store
+
+The Snap Store name `universal-printer` is registered. To build the Linux snap
+with Snapcraft installed:
+
+```bash
+snapcraft pack
+```
+
+After testing the generated `.snap`, upload it and release the returned revision
+to the stable channel:
+
+```bash
+snapcraft upload universal-printer_1.0.0_amd64.snap
+snapcraft release universal-printer <revision> stable
+```
+
+The snap bundles Ghostscript and Poppler and requests network access to connect
+directly to IPP printers.
 
 ---
 

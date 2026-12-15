@@ -110,7 +110,7 @@ class PrintService {
         options: options,
         document: render.pwgFile,
         jobName: input.uri.pathSegments.isEmpty
-            ? 'MyPrinter job'
+            ? 'Universal Printer Application job'
             : input.uri.pathSegments.last,
       );
 
