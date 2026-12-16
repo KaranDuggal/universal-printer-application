@@ -476,7 +476,45 @@ build snaps. Later builds reuse them.
 
 ---
 
-## 9. Useful commands summary
+## 9. Changing the app icon
+
+Two separate icons are involved:
+
+1. **Launcher / store icon** — `snap/gui/universal-printer.png`.
+   Snapcraft puts this at `meta/gui/universal-printer.png` inside the snap,
+   and `snap/gui/universal-printer.desktop` points at it.
+2. **Window / task-switcher icon** — set in
+   `linux/runner/my_application.cc` and installed from
+   `snap/icons/usr/share/icons/hicolor/<size>/apps/com.duggal.universalprinter.png`.
+
+To change the icon:
+
+```bash
+# Replace the 512x512 launcher/store icon
+cp assets/app_icon.png snap/gui/universal-printer.png
+
+# Update the theme icons (64, 128, 256, 512)
+# ...regenerate them from the same source image...
+
+# Bump the version in both files
+#   pubspec.yaml:      version: 1.0.1+2
+#   snapcraft.yaml:    version: "1.0.1"
+
+cd "/home/duggal/Documents/Default Project/myprinter"
+snapcraft pack
+```
+
+Then install/upload the new revision. If the store still shows the old icon,
+update it from the listing page as well — the Snap Store can cache the icon
+separately from the snap file.
+
+> The Flutter default logo appeared previously because
+> `snap/gui/universal-printer.png` was still the template icon, not because the
+> `assets/app_icon.png` file was being ignored.
+
+---
+
+## 10. Useful commands summary
 
 ```bash
 snapcraft --version                 # snapcraft version

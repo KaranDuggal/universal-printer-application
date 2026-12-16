@@ -1,6 +1,6 @@
 name: universal-printer
 title: Universal Printer Application
-version: "1.0.0"
+version: "1.0.1"
 summary: Print directly to network printers over IPP
 description: |
   Universal Printer Application prints PDF and image files directly to
@@ -52,3 +52,7 @@ parts:
       run-universal-printer: bin/run-universal-printer
     stage:
       - bin/run-universal-printer
+
+  icons:
+    plugin: dump
+    source: snap/icons

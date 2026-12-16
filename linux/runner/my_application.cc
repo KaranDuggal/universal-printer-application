@@ -54,6 +54,18 @@ static void my_application_activate(GApplication* application) {
 
   gtk_window_set_default_size(window, 1280, 720);
 
+  // Use the application icon in the window list / task switcher. Inside the
+  // snap the icon is shipped both at meta/gui/universal-printer.png (used by
+  // the desktop file) and in the hicolor icon theme under APPLICATION_ID.
+  const gchar* snap_dir = g_getenv("SNAP");
+  if (snap_dir != NULL) {
+    g_autofree gchar* icon_path =
+        g_build_filename(snap_dir, "meta/gui/universal-printer.png", NULL);
+    gtk_window_set_icon_from_file(window, icon_path, NULL);
+  } else {
+    gtk_window_set_icon_name(window, APPLICATION_ID);
+  }
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
