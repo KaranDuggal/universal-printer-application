@@ -1,0 +1,2 @@
+linux build command
+./tool/snap-pack-via-proxy.sh --verbose
