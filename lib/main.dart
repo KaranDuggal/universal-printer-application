@@ -1,18 +1,33 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
+import 'services/launch_file.dart';
 import 'services/settings_store.dart';
 import 'ui/home_page.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Desktop file managers pass the opened file as `%f`.
+  final initialFile = launchFileFromArguments(args);
+  if (initialFile != null) {
+    stderr.writeln('Universal Printer: opening ${initialFile.path}');
+  }
   final themeMode = await SettingsStore.loadThemeMode();
-  runApp(MyPrinterApp(initialThemeMode: themeMode));
+  runApp(
+    MyPrinterApp(initialThemeMode: themeMode, initialFile: initialFile),
+  );
 }
 
 class MyPrinterApp extends StatefulWidget {
-  const MyPrinterApp({super.key, this.initialThemeMode = ThemeMode.light});
+  const MyPrinterApp({
+    super.key,
+    this.initialThemeMode = ThemeMode.light,
+    this.initialFile,
+  });
 
   final ThemeMode initialThemeMode;
+  final File? initialFile;
 
   @override
   State<MyPrinterApp> createState() => _MyPrinterAppState();
@@ -37,7 +52,10 @@ class _MyPrinterAppState extends State<MyPrinterApp> {
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),
       themeMode: _themeMode,
-      home: HomePage(onToggleTheme: _toggleTheme),
+      home: HomePage(
+        onToggleTheme: _toggleTheme,
+        initialFile: widget.initialFile,
+      ),
     );
   }
 

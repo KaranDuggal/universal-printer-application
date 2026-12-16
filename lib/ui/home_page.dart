@@ -6,13 +6,18 @@ import 'package:flutter/services.dart';
 
 import '../models/print_options.dart';
 import '../services/gs_service.dart';
+import '../services/incoming_file.dart';
 import '../services/print_service.dart';
+import '../services/render_service.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onToggleTheme});
+  const HomePage({super.key, this.onToggleTheme, this.initialFile});
 
   /// Switches between light and dark mode; the parent persists the choice.
   final VoidCallback? onToggleTheme;
+
+  /// A file handed to the app by the desktop environment ("Open with").
+  final File? initialFile;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -48,6 +53,28 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _bootstrap();
+    _listenForIncomingFiles();
+    final initial = widget.initialFile;
+    if (initial != null) {
+      _log('Opened from file manager: ${initial.path}');
+      _openFile(initial, initial.uri.pathSegments.last);
+    }
+  }
+
+  /// Handles files opened via Android's "Open with" / "Share" sheets.
+  void _listenForIncomingFiles() {
+    IncomingFile.listen((file) {
+      if (!mounted) return;
+      _log('Received file from Android: ${file.path}');
+      _openFile(file, file.uri.pathSegments.last);
+    });
+    IncomingFile.initial().then((file) async {
+      if (file == null || !mounted) return;
+      _log('Opened file from Android: ${file.path}');
+      await _openFile(file, file.uri.pathSegments.last);
+    }).catchError((Object e) {
+      _log('Could not read incoming file: $e');
+    });
   }
 
   @override
@@ -59,16 +86,20 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _bootstrap() async {
     _log('App started');
-    final tools = await GhostscriptService.checkTools();
-    if (!mounted) return;
-    final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
-    if (missing.isNotEmpty) {
-      _log('Missing tools: ${missing.join(', ')}');
-      setState(() => _error =
-          'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.');
-      return;
+    final renderer = RenderService.instance;
+    _log('Renderer: ${renderer.backendName}');
+    if (renderer.usesExternalTools) {
+      final tools = await GhostscriptService.checkTools();
+      if (!mounted) return;
+      final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
+      if (missing.isNotEmpty) {
+        _log('Missing tools: ${missing.join(', ')}');
+        setState(() => _error =
+            'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.');
+        return;
+      }
+      _log('Ghostscript and poppler found');
     }
-    _log('Ghostscript and poppler found');
     await _probe();
   }
 
@@ -101,22 +132,28 @@ class _HomePageState extends State<HomePage> {
     const group = XTypeGroup(
       label: 'PDF or photo',
       extensions: ['pdf', 'jpg', 'jpeg', 'png'],
+      mimeTypes: ['application/pdf', 'image/jpeg', 'image/png'],
     );
     final picked = await openFile(acceptedTypeGroups: const [group]);
     if (picked == null) return;
 
-    final file = File(picked.path);
+    await _openFile(File(picked.path), picked.name);
+  }
+
+  /// Loads [file] into the page, whether picked in-app or received from
+  /// another app.
+  Future<void> _openFile(File file, String name) async {
     if (!await file.exists()) {
-      _log('File not found: ${picked.path}');
-      setState(() => _error = 'Could not open that file.');
+      _log('File not found: ${file.path}');
+      if (mounted) setState(() => _error = 'Could not open that file.');
       return;
     }
 
-    _log('Selected file: ${picked.name}');
+    _log('Selected file: $name');
 
     setState(() {
       _file = file;
-      _fileName = picked.name;
+      _fileName = name;
       _preview = null;
       _pageCount = null;
       _selectedPages.clear();

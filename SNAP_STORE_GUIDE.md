@@ -392,6 +392,152 @@ snapcraft status universal-printer
 
 ## 8. Troubleshooting (errors we actually hit)
 
+### `snapcraft pack` fails with `HTTPError` / `Installing build-snaps` (no internet in the LXD container)
+
+**Seen:** 16 Dec 2026, after a reboot / `snap.lxd.daemon` restart.
+
+**Symptom.** `snapcraft pack` stops right after `Installing build-snaps`:
+
+```text
+Launching managed ubuntu 24.04 instance...
+Starting instance
+Starting snapcraft, version 9.3.0
+Initializing lifecycle
+Installing build-packages
+Installing build-snaps
+None
+Detailed information: HTTPError
+Failed to run snapcraft in instance
+Full execution log: '~/.local/state/snapcraft/log/snapcraft-....log'
+```
+
+The full log shows the real error — snapd inside the container cannot reach the
+Snap Store and returns HTTP 500 after ~40 s per retry:
+
+```text
+The http error when checking the store for gtk-common-themes is 500 (retries left 5)
+...
+requests.exceptions.HTTPError: 500 Server Error: Internal Server Error for url:
+http+unix://%2Frun%2Fsnapd.socket/v2/find?name=gnome-46-2404
+```
+
+Sometimes it instead hangs for 60 s on `snap unset system proxy.http`.
+
+**Cause.** This is an environment/network problem, **not a bug in the app or
+`snapcraft.yaml`**. The build container has no outbound internet access:
+
+- The host is online and the host's own `snapd` store lookups work fine.
+- The container gets an IP from `lxdbr0` (e.g. `10.175.35.11`), can reach the
+  bridge gateway (`10.175.35.1`, DNS works) but cannot reach any external
+  address (`185.125.190.105:443`, `1.1.1.1:443`, even the LAN gateway
+  `192.168.18.1` all time out).
+- So LXD's forwarding/NAT path for `lxdbr0` is broken even if the masquerade
+  chain appears in `nft list ruleset`. Snapcraft needs the internet in the
+  container to install the build snaps (`core24`, `gnome-46-2404`,
+  `gtk-common-themes`), apt build packages, and the Flutter/Dart SDK.
+
+**Quick check (does the container have internet?).**
+
+```bash
+# start/keep a container, then test raw TCP egress from inside it
+lxc --project snapcraft list
+lxc --project snapcraft exec local:<container-name> -- python3 -c "
+import socket
+s = socket.create_connection(('185.125.190.105', 443), timeout=6)
+print('external TCP OK')
+"
+```
+
+`TimeoutError` means the container is cut off. Meanwhile the host works:
+
+```bash
+curl -4 -s -o /dev/null -w '%{http_code} %{time_total}s\n' --max-time 15 \
+  -H 'Snap-Device-Series: 16' \
+  'https://api.snapcraft.io/v2/snaps/info/core24?architecture=amd64'
+# 200 ...
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' --max-time 30 \
+  --unix-socket /run/snapd.socket 'http://localhost/v2/find?name=core24'
+# 200 ...
+```
+
+**Fix 1 — try to repair LXD networking on the host (needs your password).**
+
+```bash
+lxc --project snapcraft stop local:<container-name>
+sudo systemctl restart snap.lxd.daemon
+```
+
+Then retry `snapcraft pack --verbose`. If it still fails, inspect the rules:
+
+```bash
+sudo nft list ruleset | grep -i lxdbr0
+sudo iptables -t nat -S | grep -i lxdbr0
+sudo nft list chain ip filter FORWARD
+```
+
+The masquerade chain (e.g. `pstrt.lxdbr0`) and accept chain (`fwd.lxdbr0`)
+must exist **and** be jumped to from `POSTROUTING`/`FORWARD`. Restarting
+`docker` (`sudo systemctl restart docker`) or re-initialising LXD
+(`sudo lxd init --minimal`) can also help if a firewall race removed the jump
+rules.
+
+**Fix 2 — build anyway with the bundled proxy helper (no root needed).**
+This is what was used to build `1.0.2` successfully when root access was not
+available in the session:
+
+```bash
+cd "/home/duggal/Documents/Default Project/myprinter"
+./tool/snap-pack-via-proxy.sh --verbose
+```
+
+How it works (`tool/snap-pack-via-proxy.sh` + `tool/snap_proxy.py`):
+
+1. Starts a small HTTP/HTTPS CONNECT proxy on the host bound to the `lxdbr0`
+   gateway address (`10.175.35.1:3128`, auto-detected from `lxdbr0`; override
+   with `SNAP_PROXY_GATEWAY` / `SNAP_PROXY_PORT`). Containers can reach the
+   gateway even when forwarding is broken, and the host has internet.
+2. Points the container's `snapd` at the proxy with
+   `snap set system proxy.http=... proxy.https=...`. Snapcraft runs
+   `snap unset system proxy.http/https` at startup, so the script runs a
+   background watcher that re-applies the setting every second; snapd's store
+   timeout is 40 s, so it wins the race.
+3. Exports `http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY` when
+   running `snapcraft pack`, so apt, Dart pub, git and the Flutter toolchain
+   inside the container also go through the proxy.
+4. Stops the proxy/watcher on exit and prints the proxy log path.
+
+It needs only `python3`, `lxc` access as your user (no `sudo`). The container
+itself is left in whatever state Snapcraft leaves it; stop it manually with
+`lxc --project snapcraft stop local:<container-name>` if desired.
+
+Verify manually if needed:
+
+```bash
+# while the helper is running (or start proxy.py by hand):
+lxc --project snapcraft exec local:<container-name> -- \
+  snap get system proxy
+lxc --project snapcraft exec local:<container-name> -- python3 -c "
+import socket
+s = socket.create_connection(('10.175.35.1', 3128), timeout=5)
+s.sendall(b'CONNECT api.snapcraft.io:443 HTTP/1.1\r\nHost: api.snapcraft.io:443\r\n\r\n')
+print(s.recv(100).split(b'\r\n')[0])
+"
+```
+
+**Notes / pitfalls learnt**
+
+- The temp scripts originally lived in `/tmp/opencode`; the reusable copies
+  are now `tool/snap_proxy.py` and `tool/snap-pack-via-proxy.sh`.
+- Don't use `pkill -f <pattern>` where `<pattern>` also appears in the current
+  shell command line — it kills your own shell (`Killed by SIGTERM`). Use the
+  script's `trap`/recorded PID instead.
+- If you see `The http error ... is 500` for a random snap name each run
+  (`gtk-common-themes`, `core24`, `gnome-46-2404`), that is the store lookup
+  timing out, not a store outage — test from the container first.
+- The snapcraft build itself was fine once the container had internet; the
+  produced `universal-printer_1.0.2_amd64.snap` had the expected metadata and
+  desktop entry.
+
 ### `snap "gnome-46-2404-sdk" has "install-snap" change in progress`
 
 A previous build was interrupted and the container is stuck.

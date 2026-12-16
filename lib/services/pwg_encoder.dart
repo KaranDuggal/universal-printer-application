@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-/// Minimal PWG Raster encoder for 8-bit sRGB pages.
+/// Minimal PWG Raster encoder for 8-bit sRGB and sgray pages.
 ///
 /// Ghostscript's `pwgraster` device is monochrome-only: it always writes
 /// 1 bit per pixel with the "Black" colour space, no matter what colour
@@ -11,12 +11,15 @@ import 'dart:typed_data';
 /// RGB pixels as a standard `srgb_8` PWG Raster stream instead. The printer
 /// advertises exactly that type (`pwg-raster-document-type-supported =
 /// sgray_8,srgb_8`).
+///
+/// Android has no Ghostscript, so the platform PDF renderer produces raw
+/// pixel files instead. [encodeRawPages] consumes those directly.
 class PwgEncoder {
   /// Page header size following the 4-byte "RaS2" sync word.
   static const int _headerSize = 1796;
 
-  /// Bytes per pixel: 8-bit red, green and blue.
-  static const int _bpp = 3;
+  /// One "RaS2" sync word, written once at the start of the file.
+  static const List<int> _syncWord = <int>[0x52, 0x61, 0x53, 0x32];
 
   /// Encodes PPM (P6) pages, in the given order, into one PWG Raster file.
   ///
@@ -34,7 +37,7 @@ class PwgEncoder {
     final sink = output.openWrite();
     try {
       // One sync word for the whole file.
-      sink.add(const [0x52, 0x61, 0x53, 0x32]); // "RaS2"
+      sink.add(_syncWord);
       for (final page in pages) {
         final ppm = await PpmImage.read(page);
         sink.add(_buildPageHeader(
@@ -45,9 +48,54 @@ class PwgEncoder {
           pageHeightPt: pageHeightPt,
           totalPages: pages.length,
         ));
-        sink.add(_encodePixels(ppm.pixels, ppm.width, ppm.height));
+        sink.add(_encodePixels(ppm.pixels, ppm.width, ppm.height, 3));
         // Keep memory bounded on long jobs.
         await sink.flush();
+      }
+    } finally {
+      await sink.close();
+    }
+  }
+
+  /// Encodes raw pixel pages (8-bit RGB, or 8-bit grayscale) into one PWG
+  /// Raster file.
+  ///
+  /// Each page is read row by row, so a 600 dpi page never has to be held in
+  /// memory in full. Grayscale pages are written as `sgray_8` (CUPS colour
+  /// space 18) and colour pages as `srgb_8` (colour space 19).
+  static Future<void> encodeRawPages({
+    required List<PwgRawPage> pages,
+    required int dpi,
+    required int pageWidthPt,
+    required int pageHeightPt,
+    required bool grayscale,
+    required File output,
+  }) async {
+    final bpp = grayscale ? 1 : 3;
+    final sink = output.openWrite();
+    try {
+      sink.add(_syncWord);
+      for (final page in pages) {
+        final expected = page.width * page.height * bpp;
+        final actual = await page.file.length();
+        if (actual != expected) {
+          throw Exception(
+            'Raster page ${page.file.path} has $actual bytes, '
+            'expected $expected',
+          );
+        }
+
+        sink.add(_buildPageHeader(
+          width: page.width,
+          height: page.height,
+          dpi: dpi,
+          pageWidthPt: pageWidthPt,
+          pageHeightPt: pageHeightPt,
+          totalPages: pages.length,
+          bpp: bpp,
+          grayscale: grayscale,
+        ));
+        await _encodeRawFile(page.file, page.width, page.height, bpp, sink);
       }
     } finally {
       await sink.close();
@@ -65,6 +113,8 @@ class PwgEncoder {
     required int pageWidthPt,
     required int pageHeightPt,
     required int totalPages,
+    int bpp = 3,
+    bool grayscale = false,
   }) {
     final header = Uint8List(_headerSize);
 
@@ -92,15 +142,15 @@ class PwgEncoder {
     be32(376, height); // cupsHeight
     be32(380, 0); // cupsMediaType
     be32(384, 8); // cupsBitsPerColor
-    be32(388, 24); // cupsBitsPerPixel
-    be32(392, width * _bpp); // cupsBytesPerLine
+    be32(388, bpp * 8); // cupsBitsPerPixel
+    be32(392, width * bpp); // cupsBytesPerLine
     be32(396, 0); // cupsColorOrder (chunked)
-    be32(400, 19); // cupsColorSpace (sRGB)
+    be32(400, grayscale ? 18 : 19); // cupsColorSpace (sgray_8 / sRGB)
     be32(404, 0); // cupsCompression (PWG rows are RLE encoded)
     be32(408, 0); // cupsRowCount
     be32(412, 0); // cupsRowFeed
     be32(416, 0); // cupsRowStep
-    be32(420, 3); // cupsNumColors
+    be32(420, grayscale ? 1 : 3); // cupsNumColors
 
     // TotalPageCount (0 would mean "unknown").
     be32(452, totalPages);
@@ -112,9 +162,71 @@ class PwgEncoder {
     return header;
   }
 
+  /// Streams a raw pixel file into the sink, padded rows not included.
+  ///
+  /// Rows are read one at a time so memory use stays flat regardless of the
+  /// page size. Identical consecutive rows are coalesced with a row-repeat
+  /// count, as the PWG RLE format allows.
+  static Future<void> _encodeRawFile(
+    File file,
+    int width,
+    int height,
+    int bpp,
+    IOSink sink,
+  ) async {
+    final rowBytes = width * bpp;
+    final raf = await file.open();
+    try {
+      final current = Uint8List(rowBytes);
+      final next = Uint8List(rowBytes);
+      // Worst case per row: every pixel literal, plus control byte per 128.
+      final scratch = Uint8List(rowBytes + rowBytes ~/ 128 + 8);
+
+      await raf.readInto(current);
+      var y = 0;
+      var haveNext = false;
+
+      while (y < height) {
+        var repeat = 1;
+        while (repeat < 256 && y + repeat < height) {
+          await raf.readInto(next);
+          if (!_sameRows(current, next, rowBytes)) {
+            haveNext = true;
+            break;
+          }
+          repeat++;
+        }
+
+        sink.add(<int>[repeat - 1]);
+        final length = _encodeRow(current, 0, rowBytes, bpp, scratch);
+        // Copy the used part: the sink may not read `scratch` immediately,
+        // and the scratch buffer is reused for the next row.
+        sink.add(scratch.sublist(0, length));
+        await sink.flush();
+
+        y += repeat;
+        if (y < height) {
+          if (haveNext) {
+            current.setAll(0, next);
+            haveNext = false;
+          } else {
+            await raf.readInto(current);
+          }
+        }
+      }
+    } finally {
+      await raf.close();
+    }
+  }
+
   /// RLE-encodes every row, coalescing identical consecutive rows.
-  static Uint8List _encodePixels(Uint8List pixels, int width, int height) {
-    final rowBytes = width * _bpp;
+  static Uint8List _encodePixels(
+    Uint8List pixels,
+    int width,
+    int height,
+    int bpp,
+  ) {
+    final rowBytes = width * bpp;
     final builder = BytesBuilder(copy: true);
     // Worst case per row: every pixel literal, plus control byte per 128.
     final scratch = Uint8List(rowBytes + rowBytes ~/ 128 + 8);
@@ -124,7 +236,7 @@ class PwgEncoder {
       var repeat = 1;
       while (repeat < 256 &&
           y + repeat < height &&
-          _rowsEqual(
+          _rowsEqualAt(
             pixels,
             y * rowBytes,
             (y + repeat) * rowBytes,
@@ -138,6 +250,7 @@ class PwgEncoder {
         pixels,
         y * rowBytes,
         rowBytes,
+        bpp,
         scratch,
       );
       // BytesBuilder copies, so reusing `scratch` is safe.
@@ -156,6 +269,7 @@ class PwgEncoder {
     Uint8List src,
     int start,
     int length,
+    int bpp,
     Uint8List out,
   ) {
     var written = 0;
@@ -165,55 +279,82 @@ class PwgEncoder {
       // How many identical pixels start here?
       var run = 1;
       while (run < 128 &&
-          i + run * _bpp < length &&
-          _pixelEquals(src, start + i, start + i + run * _bpp)) {
+          i + run * bpp < length &&
+          _pixelEquals(src, start + i, start + i + run * bpp, bpp)) {
         run++;
       }
 
       if (run > 1) {
         out[written++] = run - 1;
-        out[written++] = src[start + i];
-        out[written++] = src[start + i + 1];
-        out[written++] = src[start + i + 2];
-        i += run * _bpp;
+        for (var k = 0; k < bpp; k++) {
+          out[written++] = src[start + i + k];
+        }
+        i += run * bpp;
         continue;
       }
 
       // Literal run: include pixels until the next one starts a repeat.
       var count = 1;
       while (count < 128 &&
-          i + (count + 1) * _bpp < length &&
+          i + (count + 1) * bpp < length &&
           !_pixelEquals(
             src,
-            start + i + count * _bpp,
-            start + i + (count + 1) * _bpp,
+            start + i + count * bpp,
+            start + i + (count + 1) * bpp,
+            bpp,
           )) {
         count++;
       }
 
       out[written++] = (257 - count) & 0xff;
-      final end = start + i + count * _bpp;
+      final end = start + i + count * bpp;
       for (var p = start + i; p < end; p++) {
         out[written++] = src[p];
       }
-      i += count * _bpp;
+      i += count * bpp;
     }
 
     return written;
   }
 
-  static bool _pixelEquals(Uint8List bytes, int a, int b) {
-    return bytes[a] == bytes[b] &&
-        bytes[a + 1] == bytes[b + 1] &&
-        bytes[a + 2] == bytes[b + 2];
+  static bool _pixelEquals(Uint8List bytes, int a, int b, int bpp) {
+    for (var k = 0; k < bpp; k++) {
+      if (bytes[a + k] != bytes[b + k]) return false;
+    }
+    return true;
   }
 
-  static bool _rowsEqual(Uint8List bytes, int a, int b, int length) {
+  /// Compares two rows held in separate buffers.
+  static bool _sameRows(Uint8List a, Uint8List b, int length) {
+    for (var i = 0; i < length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Compares two rows at different offsets inside one buffer.
+  static bool _rowsEqualAt(Uint8List bytes, int a, int b, int length) {
     for (var i = 0; i < length; i++) {
       if (bytes[a + i] != bytes[b + i]) return false;
     }
     return true;
   }
+}
+
+/// A page raster stored as raw pixels in a file.
+///
+/// Pixels are top-to-bottom with no padding: 3 bytes per pixel (RGB) for
+/// colour jobs or 1 byte per pixel for grayscale jobs.
+class PwgRawPage {
+  const PwgRawPage({
+    required this.file,
+    required this.width,
+    required this.height,
+  });
+
+  final File file;
+  final int width;
+  final int height;
 }
 
 /// A binary PPM (P6) image.

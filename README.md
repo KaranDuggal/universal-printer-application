@@ -60,14 +60,20 @@ lib/
   models/print_options.dart     paper sizes, colour, order logic (unit-tested)
   services/
     ipp_client.dart             minimal IPP client (TLS, attributes, jobs)
-    gs_service.dart             PDF page reorder + Ghostscript → PWG + previews
-    pwg_encoder.dart            sRGB PWG Raster encoder (true colour output)
+    gs_service.dart             desktop: PDF page reorder + Ghostscript → PWG + previews
+    render_service.dart         picks the backend (desktop Ghostscript / Android)
+    android_pdf_renderer.dart   Android MethodChannel to PdfRenderer (MainActivity.kt)
+    incoming_file.dart          files received from Android "Open with" / "Share"
+    launch_file.dart            file passed on the command line ("Open with" on Linux)
+    pwg_encoder.dart            PWG Raster encoder: sRGB (ppm) + raw sRGB/sgray (Android)
     image_to_pdf.dart           photos → single-page PDF (self-contained writer)
     print_service.dart          end-to-end workflow
   ui/home_page.dart             the whole UI
 tool/
   verify.dart                   pipeline self-test (no paper)
   print_test.dart               real one-page test print
+  raw_pwg_verify.dart           raw/grayscale PWG check for pwgtopdf
+  install_desktop_entry.sh      registers a local Linux build for "Open with"
 ```
 
 ---
@@ -170,6 +176,22 @@ If something fails, the red error box has a **copy** icon next to the message.
 It copies the error, the current printer/settings details and the recent app
 log, ready to paste into a bug report.
 
+### "Open with" / Share integration
+
+- **Android**: the app appears in the **Open with** chooser and the **Share**
+  sheet for PDF, JPEG and PNG files. The chosen file is copied into the app
+  cache and opened automatically.
+- **Linux (snap, 1.0.2+)**: the desktop entry lists
+  `MimeType=application/pdf;application/x-pdf;image/jpeg;image/png;` and
+  `Exec=universal-printer %f`, so the app appears under *Open With* for PDFs
+  and photos; the file arrives as a command-line argument and opens on launch.
+  After updating, `update-desktop-database` may need a moment (or a re-login)
+  before the entry shows up.
+- **Linux (local build, not snap)**: register it with
+  `./tool/install_desktop_entry.sh` after `fvm flutter build linux --release`.
+  Remove it with
+  `rm ~/.local/share/applications/com.duggal.universalprinter.desktop`.
+
 ---
 
 ## Troubleshooting
@@ -198,10 +220,15 @@ log, ready to paste into a bug report.
 - [ ] "Print test page" button in the UI
 - [ ] mDNS/Bonjour printer discovery (no manual IP)
 - [ ] Windows / macOS builds (reuse Ghostscript)
-- [ ] Android / iOS: bundle a rasterizer (pdfium/MuPDF) so mobile needs no OS print dialog
+- [x] Android: built-in PDF renderer (`android.graphics.pdf.PdfRenderer` via a
+  Kotlin method channel) + Dart PWG encoder (`sgray_8` / `srgb_8`), no external
+  binaries needed. Debug APK: `fvm flutter build apk --debug`.
+- [ ] iOS: same architecture needs an iOS PDF renderer (e.g. `CGPDFDocument`)
 - [ ] Duplex + borderless options where the printer supports them
 
 > **Mobile note:** Android/iOS cannot send arbitrary IPP from the system dialog, but
-> this app *is* the IPP client, so it can print directly once a bundled PDF
-> rasterizer is added. iOS App Store review may require justification for direct
-> IPP; sideloading/enterprise distribution always works.
+> this app *is* the IPP client, so it can print directly. On Android the PDF is
+> rendered by the platform `PdfRenderer` in `MainActivity.kt` (the page is fitted
+> to the selected paper and raw pixels are streamed to disk before PWG encoding).
+> iOS App Store review may require justification for direct IPP;
+> sideloading/enterprise distribution always works.

@@ -5,6 +5,7 @@ import '../models/print_options.dart';
 import 'gs_service.dart';
 import 'image_to_pdf.dart';
 import 'ipp_client.dart';
+import 'render_service.dart';
 
 class PrinterInfo {
   const PrinterInfo({
@@ -43,10 +44,12 @@ class PrintOutcome {
 /// High-level printing workflow. Everything happens on this device and talks
 /// straight to the printer over IPP — there is no server or cloud relay.
 class PrintService {
-  PrintService({IppClient? ipp})
-      : _ipp = ipp ?? IppClient(timeout: const Duration(seconds: 300));
+  PrintService({IppClient? ipp, RenderService? renderer})
+      : _ipp = ipp ?? IppClient(timeout: const Duration(seconds: 300)),
+        _renderer = renderer ?? RenderService.instance;
 
   final IppClient _ipp;
+  final RenderService _renderer;
 
   Future<PrinterInfo> probe(PrintOptions options) async {
     // Probes should fail fast; big jobs get the long timeout above.
@@ -69,8 +72,8 @@ class PrintService {
     final workDir = GhostscriptService.createWorkDir();
     try {
       final pdf = await _asPdf(input, options, workDir);
-      final count = await GhostscriptService.pageCount(pdf);
-      final png = await GhostscriptService.preview(pdf, workDir);
+      final count = await _renderer.pageCount(pdf);
+      final png = await _renderer.previewPng(pdf, workDir);
       final bytes = png == null ? null : await png.readAsBytes();
       return PreviewOutcome(pageCount: count, pngBytes: bytes);
     } finally {
@@ -89,7 +92,7 @@ class PrintService {
       onStage('Preparing document...');
       final pdf = await _asPdf(input, options, workDir);
 
-      final render = await GhostscriptService.render(
+      final render = await _renderer.render(
         inputPdf: pdf,
         options: options,
         workDir: workDir,
@@ -133,7 +136,7 @@ class PrintService {
     PrintOptions options,
     Directory workDir,
   ) async {
-    if (input.path.toLowerCase().endsWith('.pdf')) {
+    if (await _looksLikePdf(input)) {
       return input;
     }
     return ImageToPdf.convert(
@@ -141,5 +144,31 @@ class PrintService {
       paper: options.paper,
       workDir: workDir,
     );
+  }
+
+  /// Checks the `%PDF` magic bytes rather than the file name.
+  ///
+  /// Android's document picker hands over a cached copy, and the extension is
+  /// not always preserved.
+  static Future<bool> _looksLikePdf(File input) async {
+    try {
+      final raf = await input.open();
+      try {
+        final head = await raf.read(1024);
+        for (var i = 0; i + 3 < head.length; i++) {
+          if (head[i] == 0x25 &&
+              head[i + 1] == 0x50 &&
+              head[i + 2] == 0x44 &&
+              head[i + 3] == 0x46) {
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
   }
 }

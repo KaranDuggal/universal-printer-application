@@ -1,9 +1,11 @@
 [Desktop Entry]
 Name=Universal Printer Application
 Comment=Print directly to network printers over IPP
-Exec=universal-printer
+Exec=universal-printer %f
 Icon=${SNAP}/meta/gui/universal-printer.png
 Terminal=false
 Type=Application
 Categories=Office;Utility;
+MimeType=application/pdf;application/x-pdf;image/jpeg;image/png;
+Keywords=print;printer;pdf;photo;
 StartupWMClass=com.duggal.universalprinter

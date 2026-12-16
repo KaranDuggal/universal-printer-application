@@ -2,20 +2,7 @@ import 'dart:io';
 
 import '../models/print_options.dart';
 import 'pwg_encoder.dart';
-
-class RenderResult {
-  RenderResult({
-    required this.pwgFile,
-    required this.pageCount,
-    required this.order,
-    required this.workDir,
-  });
-
-  final File pwgFile;
-  final int pageCount;
-  final List<int> order;
-  final Directory workDir;
-}
+import 'render_result.dart';
 
 /// Uses Ghostscript + poppler (pdfseparate/pdfunite/pdfinfo/pdftoppm) to turn
 /// a PDF into a PWG raster stream in the exact page order we want.
