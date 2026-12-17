@@ -29,11 +29,19 @@ Future<void> _pumpHome(WidgetTester tester, PrintService service) async {
   await tester.pump();
 }
 
+/// The guide has a looping animation, so tests pump fixed frames instead of
+/// waiting for the tree to settle.
+Future<void> _pumpDialogOpen(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 1000));
+}
+
 Future<void> _probe(WidgetTester tester) async {
   final button = find.text('Test');
   await tester.ensureVisible(button);
   await tester.tap(button);
-  await tester.pumpAndSettle();
+  await _pumpDialogOpen(tester);
 }
 
 void main() {
@@ -48,7 +56,8 @@ void main() {
     expect(find.text('Print the odd pages'), findsOneWidget);
 
     await tester.tap(find.text('Got it'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Printing on both sides'), findsNothing);
   });
 
@@ -67,8 +76,25 @@ void main() {
     final button = find.text('How to print on both sides');
     await tester.ensureVisible(button);
     await tester.tap(button);
-    await tester.pumpAndSettle();
+    await _pumpDialogOpen(tester);
 
     expect(find.text('Printing on both sides'), findsOneWidget);
+  });
+
+  testWidgets('the guide illustration animates through the passes',
+      (tester) async {
+    await _pumpHome(tester, _FakePrintService(duplex: true));
+    final button = find.text('How to print on both sides');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Pass 1 · Even pages'), findsOneWidget);
+
+    // 60% through the 4.8 s loop is the "Pass 2" hold.
+    await tester.pump(const Duration(milliseconds: 2400));
+    expect(find.text('Pass 2 · Odd pages'), findsOneWidget);
   });
 }

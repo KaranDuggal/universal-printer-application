@@ -9,6 +9,7 @@ import '../services/gs_service.dart';
 import '../services/incoming_file.dart';
 import '../services/print_service.dart';
 import '../services/render_service.dart';
+import 'duplex_guide_dialog.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -157,187 +158,15 @@ class _HomePageState extends State<HomePage> {
     _duplexGuideShown = true;
     // Wait for the current frame so the dialog opens over a built UI.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _showDuplexGuide();
+      if (mounted) _openDuplexGuide();
     });
   }
 
-  Future<void> _showDuplexGuide() async {
+  Future<void> _openDuplexGuide() {
     _duplexGuideShown = true;
-    final printer = _printer;
-    final supportsDuplex = printer?.supportsDuplex;
-    final intro = switch (supportsDuplex) {
-      false =>
-        'This printer prints on one side of the paper at a time. '
-            'To print on both sides, print in two passes:',
-      true =>
-        'This printer supports automatic duplex, but this app currently '
-            'sends one-sided jobs. To print on both sides from this app, '
-            'use this two-pass method:',
-      null =>
-        'The printer did not report whether it supports automatic duplex. '
-            'If it prints on one side at a time, use this two-pass method:',
-    };
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final scheme = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          icon: Icon(Icons.auto_stories_outlined, color: scheme.primary),
-          title: const Text('Printing on both sides'),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    intro,
-                    style: Theme.of(dialogContext).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
-                  _duplexStep(
-                    dialogContext,
-                    1,
-                    'Print the even pages',
-                    'Set Pages to Even pages only, turn Reverse page order ON, '
-                        'then press Print. Wait until every sheet has come out.',
-                    const ['Even pages only', 'Reverse ON'],
-                  ),
-                  const SizedBox(height: 12),
-                  _duplexStep(
-                    dialogContext,
-                    2,
-                    'Flip the stack',
-                    'Take the printed stack out, flip the whole stack over, '
-                        'and put it back in the input tray. Do not shuffle or '
-                        'reorder the sheets.',
-                    const ['Flip the stack', 'Same order'],
-                  ),
-                  const SizedBox(height: 12),
-                  _duplexStep(
-                    dialogContext,
-                    3,
-                    'Print the odd pages',
-                    'Set Pages to Odd pages only, keep Reverse page order ON, '
-                        'then press Print. The blank sides get the odd pages.',
-                    const ['Odd pages only', 'Reverse ON'],
-                  ),
-                  const SizedBox(height: 14),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.07),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.lightbulb_outline_rounded,
-                            size: 18, color: scheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Try a 2-page document first to confirm which way '
-                            'to flip the stack. Keep the same document and '
-                            'paper size for both passes.',
-                            style: Theme.of(dialogContext)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Got it'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _duplexStep(
-    BuildContext context,
-    int number,
-    String title,
-    String body,
-    List<String> chips,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 12,
-                backgroundColor: scheme.primary,
-                foregroundColor: scheme.onPrimary,
-                child: Text(
-                  '$number',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(body, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final chip in chips)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    chip,
-                    style: TextStyle(
-                      color: scheme.primary,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
+    return showDuplexGuideDialog(
+      context,
+      supportsDuplex: _printer?.supportsDuplex,
     );
   }
 
@@ -1127,7 +956,7 @@ class _HomePageState extends State<HomePage> {
                 ),
                 if (printer.supportsDuplex == false)
                   TextButton(
-                    onPressed: _busy ? null : _showDuplexGuide,
+                    onPressed: _busy ? null : _openDuplexGuide,
                     child: const Text('Guide'),
                   ),
               ],
@@ -1308,7 +1137,7 @@ class _HomePageState extends State<HomePage> {
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: _busy ? null : _showDuplexGuide,
+              onPressed: _busy ? null : _openDuplexGuide,
               icon: const Icon(Icons.auto_stories_outlined, size: 18),
               label: const Text('How to print on both sides'),
             ),
