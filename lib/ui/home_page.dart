@@ -592,62 +592,89 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   Widget _buildPrintTab(BuildContext context, ColorScheme scheme) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1240),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 940;
-              final left = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildFileCard(context, scheme),
-                  const SizedBox(height: 16),
-                  if (_pageCount != null) ...[
-                    _buildPagesCard(context, scheme),
-                    const SizedBox(height: 16),
-                  ],
-                  _buildOrderCard(context, scheme),
-                  if (_history.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    _buildHistoryCard(context, scheme),
-                  ],
-                ],
-              );
-              final right = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildPrinterCard(context, scheme),
-                  const SizedBox(height: 16),
-                  _buildSettingsCard(context, scheme),
-                  const SizedBox(height: 16),
-                  _buildActionCard(context, scheme),
-                ],
-              );
-              if (wide) {
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 3, child: left),
-                    const SizedBox(width: 20),
-                    Expanded(flex: 2, child: right),
-                  ],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  left,
-                  const SizedBox(height: 16),
-                  right,
-                ],
-              );
-            },
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1240),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth >= 940;
+                    final fileCard = _buildFileCard(context, scheme);
+                    final pagesCard =
+                        _pageCount != null ? _buildPagesCard(context, scheme) : null;
+                    final orderCard = _buildOrderCard(context, scheme);
+                    final historyCard =
+                        _history.isNotEmpty ? _buildHistoryCard(context, scheme) : null;
+                    final printerCard = _buildPrinterCard(context, scheme);
+                    final settingsCard = _buildSettingsCard(context, scheme);
+                    if (wide) {
+                      final left = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          fileCard,
+                          const SizedBox(height: 16),
+                          if (pagesCard != null) ...[
+                            pagesCard,
+                            const SizedBox(height: 16),
+                          ],
+                          orderCard,
+                          if (historyCard != null) ...[
+                            const SizedBox(height: 16),
+                            historyCard,
+                          ],
+                        ],
+                      );
+                      final right = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          printerCard,
+                          const SizedBox(height: 16),
+                          settingsCard,
+                        ],
+                      );
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 3, child: left),
+                          const SizedBox(width: 20),
+                          Expanded(flex: 2, child: right),
+                        ],
+                      );
+                    }
+                    // Phone layout: document → settings → pages → order →
+                    // printer (history stays at the end when present).
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        fileCard,
+                        const SizedBox(height: 16),
+                        settingsCard,
+                        if (pagesCard != null) ...[
+                          const SizedBox(height: 16),
+                          pagesCard,
+                        ],
+                        const SizedBox(height: 16),
+                        orderCard,
+                        if (historyCard != null) ...[
+                          const SizedBox(height: 16),
+                          historyCard,
+                        ],
+                        const SizedBox(height: 16),
+                        printerCard,
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
           ),
         ),
-      ),
+        _buildPrintBar(context, scheme),
+      ],
     );
   }
 
@@ -875,6 +902,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final selected = _selectedPages.length;
 
     return _SectionCard(
+      collapsible: true,
       icon: Icons.checklist_rounded,
       title: 'Pages to print',
       trailing: Container(
@@ -1461,6 +1489,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       );
     }
     return _SectionCard(
+      collapsible: true,
       icon: Icons.format_list_numbered_rounded,
       title: 'Print order',
       child: body,
@@ -1619,6 +1648,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final error = _printerError;
     final online = _onlinePalette(scheme);
     return _SectionCard(
+      collapsible: true,
       icon: Icons.print_outlined,
       title: 'Printer',
       trailing: TextButton.icon(
@@ -1978,7 +2008,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
-  Widget _buildActionCard(BuildContext context, ColorScheme scheme) {
+  /// Pinned to the bottom of the Print tab so the Print button is always
+  /// reachable without scrolling.
+  Widget _buildPrintBar(BuildContext context, ColorScheme scheme) {
     final canPrint = _file != null && !_busy && _selectedPages.isNotEmpty;
     Widget? message;
     if (_error != null) {
@@ -2000,63 +2032,82 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       );
     }
 
-    return Card(
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(
+          top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (message != null) ...[
-              message,
-              const SizedBox(height: 16),
-            ],
-            if (_busy)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2.4),
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1240),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (message != null) ...[
+                  message,
+                  const SizedBox(height: 12),
+                ],
+                if (_busy)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2.4),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _stage.isEmpty ? 'Working...' : _stage,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        _stage.isEmpty ? 'Working...' : _stage,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                SizedBox(
+                  height: 52,
+                  child: FilledButton.icon(
+                    onPressed: canPrint ? _print : null,
+                    icon: const Icon(Icons.print_rounded),
+                    label: Text(
+                      _busy ? 'Working...' : 'Print',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ],
-                ),
-              ),
-            SizedBox(
-              height: 54,
-              child: FilledButton.icon(
-                onPressed: canPrint ? _print : null,
-                icon: const Icon(Icons.print_rounded),
-                label: Text(
-                  _busy ? 'Working...' : 'Print',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
+                const SizedBox(height: 6),
+                Text(
+                  'Direct to printer · nothing leaves your network',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            Text(
-              'Direct to printer · nothing leaves your network',
-              textAlign: TextAlign.center,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -2217,44 +2268,95 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   );
 }
 
-class _SectionCard extends StatelessWidget {
+class _SectionCard extends StatefulWidget {
   const _SectionCard({
     required this.icon,
     required this.title,
     required this.child,
     this.trailing,
+    this.collapsible = false,
   });
 
   final IconData icon;
   final String title;
   final Widget child;
   final Widget? trailing;
+  final bool collapsible;
+
+  @override
+  State<_SectionCard> createState() => _SectionCardState();
+}
+
+class _SectionCardState extends State<_SectionCard> {
+  late bool _expanded = true;
+
+  void _toggle() {
+    if (!widget.collapsible) return;
+    setState(() => _expanded = !_expanded);
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final header = Row(
+      children: [
+        Icon(widget.icon, size: 20, color: scheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            widget.title,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ),
+        if (widget.trailing != null) widget.trailing!,
+        if (widget.collapsible) ...[
+          const SizedBox(width: 4),
+          Tooltip(
+            message: _expanded
+                ? 'Collapse ${widget.title}'
+                : 'Expand ${widget.title}',
+            child: Icon(
+              _expanded
+                  ? Icons.keyboard_arrow_down_rounded
+                  : Icons.keyboard_arrow_right_rounded,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ],
+    );
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(icon, size: 20, color: scheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+            if (widget.collapsible)
+              InkWell(
+                onTap: _toggle,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: header,
                 ),
-                const Spacer(),
-                ?trailing,
-              ],
+              )
+            else
+              header,
+            ClipRect(
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _expanded
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: widget.child,
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
             ),
-            const SizedBox(height: 16),
-            child,
           ],
         ),
       ),

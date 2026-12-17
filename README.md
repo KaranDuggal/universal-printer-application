@@ -159,7 +159,7 @@ After testing the generated `.snap`, upload it and release the returned revision
 to the stable channel:
 
 ```bash
-snapcraft upload universal-printer_1.0.17_amd64.snap
+snapcraft upload universal-printer_1.0.20_amd64.snap
 snapcraft release universal-printer <revision> stable
 ```
 
