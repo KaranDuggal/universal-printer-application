@@ -538,6 +538,51 @@ print(s.recv(100).split(b'\r\n')[0])
   produced `universal-printer_1.0.2_amd64.snap` had the expected metadata and
   desktop entry.
 
+### `snap-pack-via-proxy.sh` fails with `Cannot assign requested address` (proxy cannot bind)
+
+**Seen:** 17 Dec 2026, right after a reboot.
+
+**Symptom.** The helper exits before Snapcraft starts:
+
+```text
+Could not start proxy on 10.175.35.1:3128 (is the port already in use?)
+16:49:58 listening on 10.175.35.1:3128
+...
+OSError: [Errno 99] Cannot assign requested address
+Proxy log: /tmp/snap-proxy.XXXXXX.log
+```
+
+`ip -4 addr show lxdbr0` shows no `inet` line (or `lxdbr0` is `DOWN`), even
+though `lxc network show lxdbr0` still lists `ipv4.address: 10.175.35.1/24`.
+
+**Cause.** The LXD snap daemon is socket-activated. After a reboot it can be
+inactive while the `lxdbr0` interface already exists; its IPv4 address is only
+applied when something first talks to the LXD socket (for example `lxc list`
+or `lxc network show`). The helper used to fall back to the hard-coded
+`10.175.35.1` before LXD had configured the bridge, so Python could not bind
+the proxy to that address.
+
+**Fix (already in `tool/snap-pack-via-proxy.sh`).** The helper now:
+
+1. detects the gateway from `ip -4 -o addr show lxdbr0`,
+2. if missing, runs `lxc network show lxdbr0` to socket-activate LXD,
+3. waits up to 30 seconds for the `lxdbr0` IPv4 address to appear,
+4. exits with a clear message if `lxdbr0` still has no address.
+
+Just run the helper again after LXD is up:
+
+```bash
+./tool/snap-pack-via-proxy.sh --verbose
+# Packed universal-printer_1.0.12_amd64.snap
+```
+
+Manual recovery if you do not use the helper: run any `lxc` command (e.g.
+`lxc list`) and confirm `ip -4 addr show lxdbr0` shows `10.175.35.1/24` before
+starting `tool/snap_proxy.py`.
+
+**Result:** `universal-printer_1.0.12_amd64.snap` (~35 MB) built successfully
+with this fix on 17 Dec 2026.
+
 ### `snap "gnome-46-2404-sdk" has "install-snap" change in progress`
 
 A previous build was interrupted and the container is stuck.

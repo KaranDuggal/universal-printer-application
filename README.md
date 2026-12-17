@@ -143,11 +143,23 @@ with Snapcraft installed:
 snapcraft pack
 ```
 
+If the LXD build container has no internet (Snapcraft fails at
+`Installing build-snaps` with `HTTPError`), build through the bundled proxy
+helper instead:
+
+```bash
+./tool/snap-pack-via-proxy.sh --verbose
+```
+
+It auto-detects the `lxdbr0` gateway and socket-activates LXD if needed. See
+`SNAP_STORE_GUIDE.md` §8 for troubleshooting (including the `Cannot assign
+requested address` proxy bind error).
+
 After testing the generated `.snap`, upload it and release the returned revision
 to the stable channel:
 
 ```bash
-snapcraft upload universal-printer_1.0.0_amd64.snap
+snapcraft upload universal-printer_1.0.12_amd64.snap
 snapcraft release universal-printer <revision> stable
 ```
 

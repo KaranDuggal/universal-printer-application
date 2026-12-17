@@ -1,2 +1,6 @@
 linux build command
 ./tool/snap-pack-via-proxy.sh --verbose
+
+
+upload snap
+snapcraft upload ./universal-printer_1.0.12_amd64.snap --release=stable

@@ -14,6 +14,9 @@
 # not the internet, so snapd's Snap Store lookups time out (HTTP 500).
 #
 # How it works:
+#   0. Detects the lxdbr0 gateway; after a reboot LXD is socket-activated, so
+#      it triggers it with "lxc network show lxdbr0" and waits for the bridge
+#      IPv4 address to appear before binding the proxy.
 #   1. Runs a small HTTP/HTTPS CONNECT proxy on the host, bound to the lxdbr0
 #      gateway address (containers can reach that address; the host has
 #      working internet).
@@ -43,12 +46,28 @@ if ! command -v python3 >/dev/null; then
   exit 1
 fi
 
+detect_lxd_gateway() {
+  ip -4 -o addr show lxdbr0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1 || true
+}
+
 GATEWAY="${SNAP_PROXY_GATEWAY:-}"
 if [ -z "$GATEWAY" ]; then
-  GATEWAY="$(ip -4 -o addr show lxdbr0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1 || true)"
+  GATEWAY="$(detect_lxd_gateway)"
 fi
 if [ -z "$GATEWAY" ]; then
-  GATEWAY="10.175.35.1"
+  # After a reboot the LXD snap daemon is socket-activated: lxdbr0 can exist
+  # without an IPv4 address until something talks to the LXD socket. Trigger
+  # it and wait for the bridge gateway to appear.
+  lxc network show lxdbr0 >/dev/null 2>&1 || true
+  for _ in $(seq 1 30); do
+    GATEWAY="$(detect_lxd_gateway)"
+    [ -n "$GATEWAY" ] && break
+    sleep 1
+  done
+fi
+if [ -z "$GATEWAY" ]; then
+  echo "lxdbr0 has no IPv4 address. Start LXD first (snap services lxd, or run 'lxc network show lxdbr0')." >&2
+  exit 1
 fi
 PROXY_URL="http://$GATEWAY:$PORT"
 
