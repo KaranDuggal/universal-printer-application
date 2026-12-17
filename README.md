@@ -50,7 +50,7 @@ For **Color** jobs the app renders with `ppmraw` and encodes the pages itself as
 in `pwg_encoder.dart`. The printer advertises `srgb_8`, and CUPS' `pwgtopdf`
 filter decodes the result back to the same colour pixels. Multi-page files follow
 the PWG Raster spec: one `RaS2` sync word, then a header + bitmap per page.
-**Black & White** still uses `pwgraster` so uploads stay small.
+**Black & White** is selected by default and uses `pwgraster` so uploads stay small.
 
 Project layout:
 
@@ -68,6 +68,9 @@ lib/
     pwg_encoder.dart            PWG Raster encoder: sRGB (ppm) + raw sRGB/sgray (Android)
     image_to_pdf.dart           photos → single-page PDF (self-contained writer)
     print_service.dart          end-to-end workflow
+    print_history_store.dart    saved recent jobs for resuming unfinished prints
+    print_keep_alive.dart       Android foreground service while printing
+  models/print_job_record.dart  persisted job progress/options
   ui/home_page.dart             the whole UI
 tool/
   verify.dart                   pipeline self-test (no paper)
@@ -189,6 +192,14 @@ jobs, so the two-pass method works there too.
 
 The **Print order** card always shows exactly which pages will be sent, in order.
 
+**Page numbers** (Settings → *Page numbers*, off by default) stamps `Page N` at
+the bottom-right of each printed page, 20 pt from the edges in 9 pt black text.
+`N` is always the **original document page number**, so printing *Even pages
+only* shows 2, 4, 6… and *Odd pages only* shows 1, 3, 5… — handy for collating
+manual duplex jobs. The preview refreshes to show the stamp when you toggle it.
+On Linux/desktop Ghostscript stamps the PDF before reordering/rendering; on
+Android the built-in `PdfRenderer` draws the same label on the page bitmap.
+
 If something fails, the red error box has a **copy** icon next to the message.
 It copies the error, the current printer/settings details and the recent app
 log, ready to paste into a bug report.
@@ -217,7 +228,9 @@ log, ready to paste into a bug report.
 |---|---|
 | `HTTP 426 Upgrade Required` | The printer requires TLS; the client uses IPPS. Keep **Secure connection (IPPS/TLS)** on. |
 | `... printer requires a secure (TLS) connection` | Older builds hid the real upload error behind this. The app now reports the actual cause. Large scanned jobs upload slowly (~0.4 MB/s), so the print timeout is 5 minutes — keep the app open and don't press Print twice. |
-| Print takes a long time | Uploading a big raster is slow on this printer. A 52-page B&W scan is ~7 MB and takes ~20 s. Colour/600 dpi jobs are several times larger. |
+| Print takes a long time | Uploading a big raster is slow on this printer. A 52-page B&W scan is ~7 MB and takes ~20 s. Colour/600 dpi jobs are several times larger. Large jobs are automatically split into smaller sequential printer jobs (at most 8 pages / 4 MB each), so a long upload can't make the printer drop the connection near the end. On Android the PWG RLE encoding runs natively in Kotlin while each page renders, so long documents encode in seconds instead of minutes. Android runs a foreground service with CPU and Wi-Fi wake locks while printing, so turning the screen off, minimizing the app or switching apps does not interrupt the job. |
+| Printer ran out of paper mid-job | The app pauses before sending the next batch and waits (up to 30 minutes) for paper to be added, the cover/jam to be cleared, or the current pages to finish. It then continues automatically — do not send the document again. |
+| A print job failed or was interrupted | Look at **Print history** at the bottom of the page and press **Continue** on the failed/interrupted job. The app reloads the original file with only the remaining pages selected and all settings restored and editable, so already-sent pages are not printed twice. Up to 8 recent jobs are kept. |
 | `client-error-bad-request` | Usually a malformed attribute. `print-quality` must be an IPP **enum** (handled in `ipp_client.dart`). |
 | `Missing required tools` | Install Ghostscript and poppler-utils (see above). |
 | `Could not reach printer` | Device and printer must be on the same Wi-Fi. Check the IP with `ipptool -tv ipps://<ip>:631/ipp/print get-printer-attributes.test`. |
@@ -243,6 +256,8 @@ log, ready to paste into a bug report.
 - [ ] iOS: same architecture needs an iOS PDF renderer (e.g. `CGPDFDocument`)
 - [x] Detects automatic duplex support over IPP and shows a manual two-pass
   duplex guide for single-sided printers
+- [x] Optional bottom-right page numbers (`Page N`, original document numbering)
+  with preview, for collating manual duplex jobs
 - [ ] Native duplex job option (`sides=two-sided-*`) where the printer supports it
 - [ ] Borderless options where the printer supports them
 

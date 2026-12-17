@@ -28,6 +28,7 @@ class AndroidPdfRenderer {
     Directory workDir, {
     required int page,
     required int dpi,
+    bool pageNumbers = false,
   }) async {
     final out = File('${workDir.path}/preview.png');
     final ok = await _channel.invokeMethod<bool>('preview', {
@@ -35,9 +36,43 @@ class AndroidPdfRenderer {
       'page': page,
       'dpi': dpi,
       'outPath': out.path,
+      if (pageNumbers) 'label': 'Page $page',
     });
     if (ok != true) return null;
     return await out.exists() ? out : null;
+  }
+
+  /// Renders one page straight into [output] as a complete PWG Raster page
+  /// (the supplied 1796-byte header followed by native RLE-encoded rows).
+  ///
+  /// Doing the RLE loop in Kotlin makes encoding a 73-page job take seconds
+  /// instead of many minutes in Dart.
+  Future<void> renderPageToPwg({
+    required File pdf,
+    required int page,
+    required File output,
+    required int width,
+    required int height,
+    required int dpi,
+    required bool grayscale,
+    required Uint8List header,
+    String? label,
+  }) async {
+    final result = await _channel
+        .invokeMethod<Map<Object?, Object?>>('renderPagePwg', {
+      'path': pdf.path,
+      'page': page,
+      'width': width,
+      'height': height,
+      'dpi': dpi,
+      'grayscale': grayscale,
+      'header': header,
+      'label': ?label,
+      'outPath': output.path,
+    });
+    if (result == null) {
+      throw Exception('Rendering page $page failed');
+    }
   }
 
   /// Renders one page into [output] as raw RGB or grayscale pixels.
@@ -53,6 +88,7 @@ class AndroidPdfRenderer {
     required int height,
     required int dpi,
     required bool grayscale,
+    String? label,
   }) async {
     final result = await _channel
         .invokeMethod<Map<Object?, Object?>>('renderPage', {
@@ -62,6 +98,7 @@ class AndroidPdfRenderer {
       'height': height,
       'dpi': dpi,
       'grayscale': grayscale,
+      'label': ?label,
       'outPath': output.path,
     });
     if (result == null) {

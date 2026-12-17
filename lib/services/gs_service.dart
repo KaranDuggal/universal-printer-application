@@ -7,6 +7,18 @@ import 'render_result.dart';
 /// Uses Ghostscript + poppler (pdfseparate/pdfunite/pdfinfo/pdftoppm) to turn
 /// a PDF into a PWG raster stream in the exact page order we want.
 class GhostscriptService {
+  /// PostScript `EndPage` hook that stamps `Page N` 20 pt from the right and
+  /// bottom edges of every page. The first operand is the number of pages
+  /// already output; only reason `0` (a real `showpage`) should produce a
+  /// page, otherwise pdfwrite emits blanks for its internal end-page probes.
+  static const String _pageNumberPostScript =
+      '<</EndPage { dup 0 eq { pop 1 add 10 string cvs gsave '
+      '/Helvetica findfont 9 scalefont setfont '
+      '(Page ) stringwidth pop 2 copy pop stringwidth pop add '
+      'currentpagedevice /PageSize get 0 get exch sub 20 sub 20 moveto '
+      '(Page ) show show grestore true } '
+      '{ pop pop false } ifelse }>> setpagedevice';
+
   static Future<Map<String, bool>> checkTools() async {
     const tools = ['gs', 'pdfinfo', 'pdfseparate', 'pdfunite', 'pdftoppm'];
     final result = <String, bool>{};
@@ -78,8 +90,14 @@ class GhostscriptService {
 
     onStage('Preparing pages...');
     var source = inputPdf;
+    if (options.pageNumbers) {
+      // Stamp before reordering so the number is the original document page
+      // number even when only odd/even/filtered pages are printed.
+      onStage('Adding page numbers...');
+      source = await stampPageNumbers(inputPdf, workDir);
+    }
     if (!_isIdentity(order)) {
-      source = await _reorder(inputPdf, order, workDir);
+      source = await _reorder(source, order, workDir);
     }
 
     onStage('Rendering ${order.length} page(s) at ${options.dpi} dpi...');
@@ -204,12 +222,42 @@ class GhostscriptService {
     return out;
   }
 
+  /// Returns a copy of [inputPdf] with `Page N` stamped at the bottom-right
+  /// of every page (N = original document page number).
+  static Future<File> stampPageNumbers(
+    File inputPdf,
+    Directory workDir,
+  ) async {
+    final out = File('${workDir.path}/numbered.pdf');
+    final r = await Process.run('gs', [
+      '-q',
+      '-dBATCH',
+      '-dNOPAUSE',
+      '-dSAFER',
+      '-sDEVICE=pdfwrite',
+      '-sOutputFile=${out.path}',
+      '-c',
+      _pageNumberPostScript,
+      '-f',
+      inputPdf.path,
+    ]);
+    if (r.exitCode != 0 || !await out.exists()) {
+      throw Exception('Adding page numbers failed: ${_clean(r.stderr)}');
+    }
+    return out;
+  }
+
   static Future<File?> preview(
     File inputPdf,
     Directory workDir, {
     int page = 1,
     int dpi = 70,
+    bool pageNumbers = false,
   }) async {
+    var source = inputPdf;
+    if (pageNumbers) {
+      source = await stampPageNumbers(inputPdf, workDir);
+    }
     final prefix = '${workDir.path}/preview';
     final r = await Process.run('pdftoppm', [
       '-png',
@@ -220,7 +268,7 @@ class GhostscriptService {
       '$page',
       '-r',
       '$dpi',
-      inputPdf.path,
+      source.path,
       prefix,
     ]);
     if (r.exitCode != 0) return null;

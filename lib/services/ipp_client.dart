@@ -65,10 +65,11 @@ class IppClient {
     );
   }
 
-  /// Generous but bounded: ~8 s per MB plus a minute of slack.
+  /// Generous but bounded: ~30 s per MB plus a minute of slack, because
+  /// network printers on Wi-Fi can be much slower than the phone.
   Duration _uploadTimeoutFor(int bytes) {
     final mb = bytes / (1024 * 1024);
-    final seconds = (60 + mb * 8).clamp(60, 240).round();
+    final seconds = (60 + mb * 30).clamp(60, 300).round();
     return Duration(seconds: seconds);
   }
 

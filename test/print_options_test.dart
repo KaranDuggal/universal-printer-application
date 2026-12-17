@@ -53,6 +53,48 @@ void main() {
     });
   });
 
+  test('defaults to Black & White', () {
+    expect(const PrintOptions().colorMode, ColorMode.monochrome);
+    expect(
+      const PrintOptions().copyWith(colorMode: ColorMode.color).colorMode,
+      ColorMode.color,
+    );
+  });
+
+  group('custom page range', () {
+    test('manual selection switches to custom and formats the range', () {
+      const options = PrintOptions(selection: PageSelection.even);
+      // Even pages from 2..10 with 2 unselected.
+      final next = options.withManualPages({4, 6, 8, 10});
+      expect(next.selection, PageSelection.custom);
+      expect(next.pageRange, '4, 6, 8, 10');
+    });
+
+    test('formatPageRange collapses runs of three or more pages', () {
+      expect(PrintOptions.formatPageRange({1, 3, 4, 5, 8, 9}), '1, 3-5, 8, 9');
+      expect(PrintOptions.formatPageRange({}), '');
+    });
+
+    test('custom selection still supports range filtering', () {
+      expect(
+        const PrintOptions(
+          selection: PageSelection.custom,
+          pageRange: '2-4, 7',
+        ).resolvePageOrder(8),
+        [2, 3, 4, 7],
+      );
+    });
+  });
+
+  group('page numbers option', () {
+    test('is off by default and can be toggled with copyWith', () {
+      const options = PrintOptions();
+      expect(options.pageNumbers, isFalse);
+      expect(options.copyWith(pageNumbers: true).pageNumbers, isTrue);
+      expect(options.copyWith(pageNumbers: true).reverse, isFalse);
+    });
+  });
+
   group('manual selection', () {
     test('orderFor sorts ascending without reverse', () {
       expect(

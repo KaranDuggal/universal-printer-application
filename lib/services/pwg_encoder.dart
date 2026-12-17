@@ -19,7 +19,7 @@ class PwgEncoder {
   static const int _headerSize = 1796;
 
   /// One "RaS2" sync word, written once at the start of the file.
-  static const List<int> _syncWord = <int>[0x52, 0x61, 0x53, 0x32];
+  static const List<int> syncWord = <int>[0x52, 0x61, 0x53, 0x32];
 
   /// Encodes PPM (P6) pages, in the given order, into one PWG Raster file.
   ///
@@ -37,7 +37,7 @@ class PwgEncoder {
     final sink = output.openWrite();
     try {
       // One sync word for the whole file.
-      sink.add(_syncWord);
+      sink.add(syncWord);
       for (final page in pages) {
         final ppm = await PpmImage.read(page);
         sink.add(_buildPageHeader(
@@ -74,7 +74,7 @@ class PwgEncoder {
     final bpp = grayscale ? 1 : 3;
     final sink = output.openWrite();
     try {
-      sink.add(_syncWord);
+      sink.add(syncWord);
       for (final page in pages) {
         final expected = page.width * page.height * bpp;
         final actual = await page.file.length();
@@ -101,6 +101,29 @@ class PwgEncoder {
       await sink.close();
     }
   }
+
+  /// Public wrapper so the Android native encoder can write the exact same
+  /// page header without duplicating the layout.
+  static Uint8List buildPageHeader({
+    required int width,
+    required int height,
+    required int dpi,
+    required int pageWidthPt,
+    required int pageHeightPt,
+    required int totalPages,
+    int bpp = 3,
+    bool grayscale = false,
+  }) =>
+      _buildPageHeader(
+        width: width,
+        height: height,
+        dpi: dpi,
+        pageWidthPt: pageWidthPt,
+        pageHeightPt: pageHeightPt,
+        totalPages: totalPages,
+        bpp: bpp,
+        grayscale: grayscale,
+      );
 
   /// Builds the 1796-byte page header that follows the file's sync word.
   ///
@@ -164,9 +187,11 @@ class PwgEncoder {
 
   /// Streams a raw pixel file into the sink, padded rows not included.
   ///
-  /// Rows are read one at a time so memory use stays flat regardless of the
-  /// page size. Identical consecutive rows are coalesced with a row-repeat
-  /// count, as the PWG RLE format allows.
+  /// Rows are read in blocks (and output is flushed in blocks) so a large
+  /// 300 dpi page needs a few dozen I/O turns instead of thousands, which is
+  /// the difference between seconds and minutes on Android. Identical
+  /// consecutive rows are coalesced with a row-repeat count, as the PWG RLE
+  /// format allows.
   static Future<void> _encodeRawFile(
     File file,
     int width,
@@ -177,42 +202,79 @@ class PwgEncoder {
     final rowBytes = width * bpp;
     final raf = await file.open();
     try {
-      final current = Uint8List(rowBytes);
-      final next = Uint8List(rowBytes);
+      // Read a block of rows at a time to cut down on async I/O round trips.
+      const targetBlockBytes = 256 * 1024;
+      final rowsPerBlock =
+          (targetBlockBytes ~/ rowBytes).clamp(1, 128);
+      var block = Uint8List(0);
+      var blockStartRow = 0;
+      var blockRows = 0;
+      var nextRowToRead = 0;
+
+      Future<Uint8List?> readRow() async {
+        if (nextRowToRead >= height) return null;
+        if (nextRowToRead >= blockStartRow + blockRows) {
+          blockStartRow = nextRowToRead;
+          final remaining = height - blockStartRow;
+          final wantRows = remaining < rowsPerBlock ? remaining : rowsPerBlock;
+          final wantBytes = wantRows * rowBytes;
+          // Allocate a fresh block: row views may still be held by the
+          // look-ahead row from the previous block.
+          block = Uint8List(wantBytes);
+          var filled = 0;
+          while (filled < wantBytes) {
+            final got = await raf.readInto(block, filled, wantBytes - filled);
+            if (got <= 0) {
+              throw Exception(
+                'Unexpected end of raster file ${file.path}',
+              );
+            }
+            filled += got;
+          }
+          blockRows = wantRows;
+        }
+        final localRow = nextRowToRead - blockStartRow;
+        nextRowToRead++;
+        final start = localRow * rowBytes;
+        return Uint8List.sublistView(block, start, start + rowBytes);
+      }
+
       // Worst case per row: every pixel literal, plus control byte per 128.
       final scratch = Uint8List(rowBytes + rowBytes ~/ 128 + 8);
+      final out = BytesBuilder(copy: true);
+      const flushThreshold = 64 * 1024;
 
-      await raf.readInto(current);
+      Uint8List? current = await readRow();
+      Uint8List? pending;
       var y = 0;
-      var haveNext = false;
-
       while (y < height) {
         var repeat = 1;
         while (repeat < 256 && y + repeat < height) {
-          await raf.readInto(next);
-          if (!_sameRows(current, next, rowBytes)) {
-            haveNext = true;
+          final next = await readRow();
+          if (next == null || !_sameRows(current!, next, rowBytes)) {
+            pending = next;
             break;
           }
           repeat++;
         }
 
-        sink.add(<int>[repeat - 1]);
-        final length = _encodeRow(current, 0, rowBytes, bpp, scratch);
-        // Copy the used part: the sink may not read `scratch` immediately,
-        // and the scratch buffer is reused for the next row.
-        sink.add(scratch.sublist(0, length));
-        await sink.flush();
+        out.addByte(repeat - 1);
+        final length = _encodeRow(current!, 0, rowBytes, bpp, scratch);
+        // BytesBuilder copies, so reusing `scratch` is safe.
+        out.add(Uint8List.sublistView(scratch, 0, length));
 
         y += repeat;
         if (y < height) {
-          if (haveNext) {
-            current.setAll(0, next);
-            haveNext = false;
-          } else {
-            await raf.readInto(current);
-          }
+          current = pending ?? await readRow();
+          pending = null;
         }
+        if (out.length >= flushThreshold) {
+          sink.add(out.takeBytes());
+          await sink.flush();
+        }
+      }
+      if (out.isNotEmpty) {
+        sink.add(out.takeBytes());
       }
     } finally {
       await raf.close();

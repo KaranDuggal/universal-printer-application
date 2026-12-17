@@ -9,7 +9,8 @@ enum ColorMode {
 enum PageSelection {
   all('All pages'),
   odd('Odd pages only'),
-  even('Even pages only');
+  even('Even pages only'),
+  custom('Custom page range');
 
   const PageSelection(this.label);
   final String label;
@@ -56,7 +57,7 @@ class PrintOptions {
     this.printerPort = 631,
     this.printerPath = '/ipp/print',
     this.paper = PaperSize.a4,
-    this.colorMode = ColorMode.color,
+    this.colorMode = ColorMode.monochrome,
     this.copies = 1,
     this.reverse = false,
     this.pageRange = '',
@@ -64,6 +65,7 @@ class PrintOptions {
     this.quality = PrintQuality.normal,
     this.dpi = 300,
     this.secure = true,
+    this.pageNumbers = false,
   });
 
   final String printerHost;
@@ -88,6 +90,10 @@ class PrintOptions {
   /// back to plain IPP automatically.
   final bool secure;
 
+  /// Stamp `Page N` (the original document page number) at the bottom-right of
+  /// every printed page. Useful for collating manual duplex jobs.
+  final bool pageNumbers;
+
   String printerUriFor(bool secure) =>
       '${secure ? 'ipps' : 'ipp'}://$printerHost:$printerPort$printerPath';
 
@@ -106,6 +112,7 @@ class PrintOptions {
     PrintQuality? quality,
     int? dpi,
     bool? secure,
+    bool? pageNumbers,
   }) {
     return PrintOptions(
       printerHost: printerHost ?? this.printerHost,
@@ -120,8 +127,39 @@ class PrintOptions {
       quality: quality ?? this.quality,
       dpi: dpi ?? this.dpi,
       secure: secure ?? this.secure,
+      pageNumbers: pageNumbers ?? this.pageNumbers,
     );
   }
+
+  /// Formats pages as a compact range string, e.g. `{2, 4, 6, 7, 8}` becomes
+  /// `2, 4, 6-8`. Runs of three or more consecutive pages are collapsed.
+  static String formatPageRange(Iterable<int> pages) {
+    final sorted = pages.where((page) => page > 0).toSet().toList()..sort();
+    if (sorted.isEmpty) return '';
+    final buffer = StringBuffer();
+    var index = 0;
+    while (index < sorted.length) {
+      var end = index;
+      while (end + 1 < sorted.length && sorted[end + 1] == sorted[end] + 1) {
+        end++;
+      }
+      if (buffer.isNotEmpty) buffer.write(', ');
+      if (end - index >= 2) {
+        buffer.write('${sorted[index]}-${sorted[end]}');
+      } else {
+        buffer.write(sorted.sublist(index, end + 1).join(', '));
+      }
+      index = end + 1;
+    }
+    return buffer.toString();
+  }
+
+  /// After the user manually ticks/unticks pages, the filter becomes a custom
+  /// range whose text mirrors exactly what is selected.
+  PrintOptions withManualPages(Set<int> pages) => copyWith(
+        selection: PageSelection.custom,
+        pageRange: formatPageRange(pages),
+      );
 
   /// Parse the page range. Returns null when the field is blank/invalid,
   /// meaning "all pages".
@@ -165,6 +203,7 @@ class PrintOptions {
           if (page.isOdd) continue;
           break;
         case PageSelection.all:
+        case PageSelection.custom:
           break;
       }
       pages.add(page);

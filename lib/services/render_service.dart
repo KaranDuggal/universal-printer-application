@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../models/print_options.dart';
 import 'android_pdf_renderer.dart';
@@ -25,6 +26,7 @@ abstract class RenderBackend {
     Directory workDir, {
     required int page,
     required int dpi,
+    bool pageNumbers = false,
   });
 
   Future<File> renderPwg({
@@ -64,8 +66,15 @@ class RenderService {
     Directory workDir, {
     int page = 1,
     int dpi = 70,
+    bool pageNumbers = false,
   }) =>
-      _backend.previewPng(pdf, workDir, page: page, dpi: dpi);
+      _backend.previewPng(
+        pdf,
+        workDir,
+        page: page,
+        dpi: dpi,
+        pageNumbers: pageNumbers,
+      );
 
   Future<RenderResult> render({
     required File inputPdf,
@@ -129,8 +138,15 @@ class DesktopRenderBackend implements RenderBackend {
     Directory workDir, {
     required int page,
     required int dpi,
+    bool pageNumbers = false,
   }) =>
-      GhostscriptService.preview(pdf, workDir, page: page, dpi: dpi);
+      GhostscriptService.preview(
+        pdf,
+        workDir,
+        page: page,
+        dpi: dpi,
+        pageNumbers: pageNumbers,
+      );
 
   @override
   Future<File> renderPwg({
@@ -173,8 +189,15 @@ class AndroidRenderBackend implements RenderBackend {
     Directory workDir, {
     required int page,
     required int dpi,
+    bool pageNumbers = false,
   }) =>
-      _renderer.previewPng(pdf, workDir, page: page, dpi: dpi);
+      _renderer.previewPng(
+        pdf,
+        workDir,
+        page: page,
+        dpi: dpi,
+        pageNumbers: pageNumbers,
+      );
 
   @override
   Future<File> renderPwg({
@@ -188,12 +211,23 @@ class AndroidRenderBackend implements RenderBackend {
     final width = (options.paper.widthPt / 72 * dpi).round();
     final height = (options.paper.heightPt / 72 * dpi).round();
     final grayscale = options.colorMode == ColorMode.monochrome;
+    final bpp = grayscale ? 1 : 3;
 
-    final pages = <PwgRawPage>[];
+    final pageFiles = <File>[];
     for (var i = 0; i < order.length; i++) {
       onStage('Rendering page ${i + 1} of ${order.length}...');
-      final out = File('${workDir.path}/page-${i + 1}.raw');
-      pages.add(await _renderer.renderPageToRaw(
+      final out = File('${workDir.path}/page-${i + 1}.pwg');
+      final header = PwgEncoder.buildPageHeader(
+        width: width,
+        height: height,
+        dpi: dpi,
+        pageWidthPt: options.paper.widthPt.round(),
+        pageHeightPt: options.paper.heightPt.round(),
+        totalPages: order.length,
+        bpp: bpp,
+        grayscale: grayscale,
+      );
+      await _renderer.renderPageToPwg(
         pdf: pdf,
         page: order[i],
         output: out,
@@ -201,23 +235,37 @@ class AndroidRenderBackend implements RenderBackend {
         height: height,
         dpi: dpi,
         grayscale: grayscale,
-      ));
+        header: header,
+        label: options.pageNumbers ? 'Page ${order[i]}' : null,
+      );
+      pageFiles.add(out);
     }
 
-    onStage('Encoding ${pages.length} page(s)...');
+    onStage('Assembling ${pageFiles.length} page(s)...');
     final pwg = File('${workDir.path}/job.pwg');
-    await PwgEncoder.encodeRawPages(
-      pages: pages,
-      dpi: dpi,
-      pageWidthPt: options.paper.widthPt.round(),
-      pageHeightPt: options.paper.heightPt.round(),
-      grayscale: grayscale,
-      output: pwg,
-    );
+    final outRaf = await pwg.open(mode: FileMode.write);
+    try {
+      await outRaf.writeFrom(PwgEncoder.syncWord);
+      final buffer = Uint8List(256 * 1024);
+      for (final pageFile in pageFiles) {
+        final input = await pageFile.open();
+        try {
+          while (true) {
+            final got = await input.readInto(buffer);
+            if (got <= 0) break;
+            await outRaf.writeFrom(buffer, 0, got);
+          }
+        } finally {
+          await input.close();
+        }
+      }
+    } finally {
+      await outRaf.close();
+    }
 
-    for (final page in pages) {
+    for (final pageFile in pageFiles) {
       try {
-        await page.file.delete();
+        await pageFile.delete();
       } catch (_) {
         // Best effort: the work directory is removed anyway.
       }

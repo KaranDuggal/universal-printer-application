@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/print_job_record.dart';
 import '../models/print_options.dart';
 import '../services/gs_service.dart';
 import '../services/incoming_file.dart';
+import '../services/print_history_store.dart';
+import '../services/print_keep_alive.dart';
 import '../services/print_service.dart';
 import '../services/render_service.dart';
 import 'duplex_guide_dialog.dart';
@@ -63,10 +67,18 @@ class _HomePageState extends State<HomePage> {
   bool _checkingPrinter = false;
   bool _duplexGuideShown = false;
 
+  final PrintHistoryStore _historyStore = PrintHistoryStore();
+  List<PrintJobRecord> _history = <PrintJobRecord>[];
+
+  /// Set when continuing a job from history so its record is updated instead
+  /// of a new one being added.
+  String? _jobId;
+
   @override
   void initState() {
     super.initState();
     if (widget.bootstrapOnStart) _bootstrap();
+    _loadHistory();
     _listenForIncomingFiles();
     final initial = widget.initialFile;
     if (initial != null) {
@@ -201,6 +213,7 @@ class _HomePageState extends State<HomePage> {
       _selectedPages.clear();
       _error = null;
       _success = null;
+      _jobId = null;
     });
 
     try {
@@ -249,22 +262,155 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _loadHistory() async {
+    final records = await _historyStore.load(markInterrupted: true);
+    if (!mounted) return;
+    final currentIds = {for (final record in _history) record.id};
+    final merged = <PrintJobRecord>[
+      ...records.where((record) => !currentIds.contains(record.id)),
+      ..._history,
+    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    setState(() => _history = merged.take(8).toList());
+  }
+
+  void _upsertRecord(PrintJobRecord record) {
+    if (!mounted) return;
+    setState(() {
+      final index = _history.indexWhere((item) => item.id == record.id);
+      if (index >= 0) {
+        _history[index] = record;
+      } else {
+        _history.insert(0, record);
+      }
+      _history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      if (_history.length > 8) {
+        _history = _history.take(8).toList();
+      }
+    });
+    unawaited(_historyStore.saveAll(_history));
+  }
+
+  void _removeRecord(PrintJobRecord record) {
+    if (_busy) return;
+    setState(() {
+      _history.removeWhere((item) => item.id == record.id);
+      if (_jobId == record.id) _jobId = null;
+    });
+    unawaited(_historyStore.saveAll(_history));
+  }
+
+  /// Reloads a failed/interrupted job with only its remaining pages selected.
+  /// Every setting stays editable until the user presses Print.
+  Future<void> _resumeRecord(PrintJobRecord record) async {
+    if (_busy) return;
+    final file = File(record.filePath);
+    if (!await file.exists()) {
+      _log('Cannot continue job: file not found at ${record.filePath}');
+      if (mounted) {
+        setState(() => _error =
+            'Cannot continue this job because the original file is no '
+            'longer available:\n${record.filePath}');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final remaining = [...record.remainingPages]..sort();
+    final options = record.options.copyWith(
+      selection: PageSelection.custom,
+      pageRange: PrintOptions.formatPageRange(remaining),
+    );
+    _log(
+      'Continuing ${record.fileName} · ${remaining.length} of '
+      '${record.totalPages} page(s) remaining',
+    );
+    setState(() {
+      _file = file;
+      _fileName = record.fileName;
+      _fileSize = null;
+      _pageCount = null;
+      _preview = null;
+      _options = options;
+      _setRangeText(options.pageRange);
+      _selectedPages
+        ..clear()
+        ..addAll(remaining);
+      _jobId = record.id;
+      _error = null;
+      _success = null;
+    });
+    try {
+      final length = await file.length();
+      if (!mounted) return;
+      setState(() => _fileSize = length);
+    } catch (_) {}
+    await _loadPreview();
+  }
+
   Future<void> _print() async {
-    if (_file == null) return;
+    final file = _file;
+    if (file == null || _selectedPages.isEmpty) return;
+    final initialOrder = _orderedSelection();
+    final id = _jobId ?? '${DateTime.now().microsecondsSinceEpoch}';
+    _jobId = id;
+    PrintJobRecord? existing;
+    for (final record in _history) {
+      if (record.id == id) {
+        existing = record;
+        break;
+      }
+    }
+    // Continuing the same remaining pages keeps the pages accepted earlier in
+    // the totals, so history moves from "2 of 5 sent" to "5 of 5 sent" rather
+    // than resetting. If the user picked a different set, start a fresh count.
+    final samePages = existing != null &&
+        initialOrder.length == existing.remainingPages.length &&
+        initialOrder.toSet().containsAll(existing.remainingPages);
+    final priorSent = samePages ? existing.sentPages : 0;
+    final total = priorSent + initialOrder.length;
+    final createdAt = existing?.createdAt ?? DateTime.now();
+    final fileName = _fileName ??
+        (file.uri.pathSegments.isEmpty
+            ? 'document'
+            : file.uri.pathSegments.last);
+    var sentPages = priorSent;
+    var remainingPages = List<int>.from(initialOrder);
+
+    PrintJobRecord buildRecord(PrintJobStatus status, {String? error}) =>
+        PrintJobRecord(
+          id: id,
+          filePath: file.path,
+          fileName: fileName,
+          createdAt: createdAt,
+          updatedAt: DateTime.now(),
+          options: _options,
+          totalPages: total,
+          sentPages: sentPages,
+          remainingPages: List<int>.from(remainingPages),
+          status: status,
+          error: error,
+        );
+
     setState(() {
       _busy = true;
       _error = null;
       _success = null;
       _stage = 'Starting...';
     });
+    _upsertRecord(buildRecord(PrintJobStatus.printing));
     try {
       _log(
         'Print requested · ${_selectedPages.length} page(s) selected · '
         '${_settingsSummary()}',
       );
+      await PrintKeepAlive.start(
+        title: 'Printing $fileName',
+        text: 'You can minimize the app or turn off the screen — '
+            'printing continues in the background.',
+      );
       var lastStage = '';
       final outcome = await _service.print(
-        input: _file!,
+        input: file,
         options: _options,
         pages: _selectedPages,
         onStage: (stage) {
@@ -274,26 +420,46 @@ class _HomePageState extends State<HomePage> {
           }
           if (mounted) setState(() => _stage = stage);
         },
+        onProgress: (sent, remaining) async {
+          sentPages = priorSent + sent;
+          remainingPages = List<int>.from(remaining);
+          _upsertRecord(buildRecord(PrintJobStatus.printing));
+        },
       );
       if (!mounted) return;
-      final jobId = outcome.response.integer('job-id');
+      sentPages = priorSent + outcome.pageCount;
+      remainingPages = <int>[];
+      _upsertRecord(buildRecord(PrintJobStatus.completed));
+      _jobId = null;
+      final jobIds = [
+        for (final response in outcome.responses)
+          if (response.integer('job-id') != null)
+            response.integer('job-id')!,
+      ];
       final order = outcome.order.join(', ');
+      final jobsLabel = jobIds.isEmpty
+          ? ''
+          : jobIds.length == 1
+              ? ' · job #${jobIds.first}'
+              : ' · jobs ${jobIds.map((id) => '#$id').join(', ')}';
       _log(
-        'Job sent${jobId != null ? ' #$jobId' : ''} · '
+        'Job${jobIds.length > 1 ? 's' : ''} sent$jobsLabel · '
         '${outcome.pageCount} page(s) · order ${outcome.order.first}..'
         '${outcome.order.last}',
       );
       setState(() {
-        _success = 'Sent ${outcome.pageCount} page(s)'
-            '${jobId != null ? ' · job #$jobId' : ''}.\n'
+        _success = 'Sent ${outcome.pageCount} page(s)$jobsLabel.\n'
             'Page order: $order';
       });
       await _probe();
     } catch (e) {
       if (!mounted) return;
-      _log('Print failed: ${_friendly(e)}');
-      setState(() => _error = _friendly(e));
+      final message = _friendly(e);
+      _log('Print failed: $message');
+      _upsertRecord(buildRecord(PrintJobStatus.failed, error: message));
+      setState(() => _error = message);
     } finally {
+      await PrintKeepAlive.stop();
       if (mounted) {
         setState(() {
           _busy = false;
@@ -314,6 +480,24 @@ class _HomePageState extends State<HomePage> {
           ..clear()
           ..addAll(_options.filterPages(_pageCount!));
       }
+    });
+  }
+
+  void _setRangeText(String text) {
+    if (_rangeController.text == text) return;
+    _rangeController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  /// Manual tick/un-tick: switch the dropdown to "Custom page range" and
+  /// rewrite the range field so it matches the ticked pages exactly.
+  void _applyManualSelection(VoidCallback change) {
+    setState(() {
+      change();
+      _options = _options.withManualPages(_selectedPages);
+      _setRangeText(_options.pageRange);
     });
   }
 
@@ -351,6 +535,10 @@ class _HomePageState extends State<HomePage> {
                             _buildPreviewCard(context, scheme),
                             const SizedBox(height: 16),
                             _buildOrderCard(context, scheme),
+                            if (_history.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              _buildHistoryCard(context, scheme),
+                            ],
                           ],
                         );
                         final right = Column(
@@ -602,7 +790,7 @@ class _HomePageState extends State<HomePage> {
               TextButton(
                 onPressed: _busy
                     ? null
-                    : () => setState(() {
+                    : () => _applyManualSelection(() {
                           _selectedPages.addAll(
                             List<int>.generate(total, (i) => i + 1),
                           );
@@ -610,8 +798,9 @@ class _HomePageState extends State<HomePage> {
                 child: const Text('Select all'),
               ),
               TextButton(
-                onPressed:
-                    _busy ? null : () => setState(_selectedPages.clear),
+                onPressed: _busy
+                    ? null
+                    : () => _applyManualSelection(_selectedPages.clear),
                 child: const Text('Clear'),
               ),
               const Spacer(),
@@ -655,7 +844,7 @@ class _HomePageState extends State<HomePage> {
       child: GestureDetector(
         onTap: _busy
             ? null
-            : () => setState(() {
+            : () => _applyManualSelection(() {
                   if (selected) {
                     _selectedPages.remove(page);
                   } else {
@@ -817,6 +1006,153 @@ class _HomePageState extends State<HomePage> {
       title: 'Print order',
       child: body,
     );
+  }
+
+  Widget _buildHistoryCard(BuildContext context, ColorScheme scheme) {
+    return _SectionCard(
+      icon: Icons.history_rounded,
+      title: 'Print history',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Failed or interrupted jobs keep their remaining pages. '
+            'Continue loads them with the saved settings, all editable.',
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 12),
+          for (var i = 0; i < _history.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            _buildHistoryEntry(context, scheme, _history[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryEntry(
+    BuildContext context,
+    ColorScheme scheme,
+    PrintJobRecord record,
+  ) {
+    final statusLabel = switch (record.status) {
+      PrintJobStatus.printing => 'Printing',
+      PrintJobStatus.interrupted => 'Interrupted',
+      PrintJobStatus.failed => 'Failed',
+      PrintJobStatus.completed => 'Completed',
+    };
+    final statusColor = switch (record.status) {
+      PrintJobStatus.completed => const Color(0xFF15803D),
+      PrintJobStatus.printing => scheme.primary,
+      PrintJobStatus.failed => scheme.error,
+      PrintJobStatus.interrupted => const Color(0xFFB45309),
+    };
+    final remaining = record.remainingPages.length;
+    final progress = record.status == PrintJobStatus.completed
+        ? '${record.totalPages} of ${record.totalPages} page(s) sent'
+        : '${record.sentPages} of ${record.totalPages} page(s) sent · '
+            '$remaining remaining';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  record.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            progress,
+            style: Theme.of(context)
+                .textTheme
+                .bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          if (record.error != null && record.error!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              record.error!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.error),
+            ),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _formatHistoryTime(record.updatedAt),
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
+              if (record.canResume)
+                TextButton.icon(
+                  onPressed:
+                      _busy ? null : () => _resumeRecord(record),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: const Text('Continue'),
+                ),
+              IconButton(
+                onPressed: _busy ? null : () => _removeRecord(record),
+                icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                tooltip: 'Remove from history',
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatHistoryTime(DateTime time) {
+    final local = time.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(local.day)}/${two(local.month)} ${two(local.hour)}:'
+        '${two(local.minute)}';
   }
 
   Widget _buildPrinterCard(BuildContext context, ColorScheme scheme) {
@@ -1076,6 +1412,9 @@ class _HomePageState extends State<HomePage> {
           ),
           const Divider(height: 28),
           DropdownButtonFormField<PageSelection>(
+            // Recreate the field when the selection changes programmatically
+            // (e.g. manual page taps switch it to "Custom page range").
+            key: ValueKey('pages-${_options.selection.name}'),
             initialValue: _options.selection,
             decoration: const InputDecoration(
               labelText: 'Pages',
@@ -1092,20 +1431,29 @@ class _HomePageState extends State<HomePage> {
                 ? null
                 : (value) {
                     if (value == null) return;
-                    _update(_options.copyWith(selection: value));
+                    // Presets start fresh; custom starts blank (= all pages)
+                    // until the user types a range.
+                    _setRangeText('');
+                    _update(_options.copyWith(
+                      selection: value,
+                      pageRange: '',
+                    ));
                   },
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _rangeController,
-            decoration: const InputDecoration(
-              labelText: 'Page range (optional)',
-              hintText: 'e.g. 1-3, 5, 8-10',
-              prefixIcon: Icon(Icons.pin_outlined),
+          if (_options.selection == PageSelection.custom) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _rangeController,
+              decoration: const InputDecoration(
+                labelText: 'Page range',
+                hintText: 'e.g. 1-3, 5, 8-10',
+                helperText: 'Leave blank for all pages',
+                prefixIcon: Icon(Icons.pin_outlined),
+              ),
+              onChanged: (value) =>
+                  _update(_options.copyWith(pageRange: value)),
             ),
-            onChanged: (value) =>
-                _update(_options.copyWith(pageRange: value)),
-          ),
+          ],
           const SizedBox(height: 16),
           DropdownButtonFormField<PrintQuality>(
             initialValue: _options.quality,
@@ -1132,6 +1480,27 @@ class _HomePageState extends State<HomePage> {
                       dpi: value == PrintQuality.high ? 600 : 300,
                     ));
                   },
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _options.pageNumbers,
+            onChanged: _busy
+                ? null
+                : (value) {
+                    _update(_options.copyWith(pageNumbers: value));
+                    // Refresh the preview so the stamped number is visible.
+                    if (_file != null) _loadPreview();
+                  },
+            title: const Text('Page numbers'),
+            subtitle: Text(
+              'Print "Page N" at the bottom-right of each page '
+              '(the original document page number).',
+              style: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontSize: 12,
+              ),
+            ),
           ),
           const Divider(height: 28),
           SizedBox(
@@ -1284,29 +1653,13 @@ class _HomePageState extends State<HomePage> {
       if (options.pageRange.trim().isNotEmpty)
         'range ${options.pageRange.trim()}',
       options.reverse ? 'reverse order' : 'normal order',
+      if (options.pageNumbers) 'page numbers',
     ].join(' · ');
   }
 
   /// Compresses consecutive pages so "2, 4, 6" stays readable while long
   /// runs like "1-40" don't flood the report.
-  String _compactPages(List<int> pages) {
-    final buffer = StringBuffer();
-    var index = 0;
-    while (index < pages.length) {
-      var end = index;
-      while (end + 1 < pages.length && pages[end + 1] == pages[end] + 1) {
-        end++;
-      }
-      if (buffer.isNotEmpty) buffer.write(', ');
-      if (end - index >= 2) {
-        buffer.write('${pages[index]}-${pages[end]}');
-      } else {
-        buffer.write(pages.sublist(index, end + 1).join(', '));
-      }
-      index = end + 1;
-    }
-    return buffer.toString();
-  }
+  String _compactPages(List<int> pages) => PrintOptions.formatPageRange(pages);
 
   /// Everything needed to report a problem: the error, current settings and
   /// the in-app log.
