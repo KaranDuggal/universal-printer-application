@@ -159,7 +159,7 @@ After testing the generated `.snap`, upload it and release the returned revision
 to the stable channel:
 
 ```bash
-snapcraft upload universal-printer_1.0.12_amd64.snap
+snapcraft upload universal-printer_1.0.17_amd64.snap
 snapcraft release universal-printer <revision> stable
 ```
 
@@ -170,17 +170,34 @@ directly to IPP printers.
 
 ## Using the app
 
+The window has two centered tabs:
+
+- **Print** — document, page selection, printer and print settings.
+- **PDF preview** — full document preview you can scroll through vertically
+  before printing.
+
 1. **Choose a PDF or photo** (JPG/PNG).
-2. Confirm the printer IP (default `192.168.18.45`, port `631`, path `/ipp/print`)
-   and press **Test** — it should show *EPSON L3250 Series — idle*.
-3. Pick **paper size**, **Color / Black & White**, **copies**.
-4. Leave **Reverse page order** on for this printer (face-up tray).
-5. Optionally set a **page range** (`1-3, 5, 8-10`) and **odds/evens**.
-6. In **Pages to print**, every page is a checkbox. The filter sets the initial
-   ticks; tap any page to include or exclude it. This is how you resume a
-   half-finished job: choose *Even*, then untick the pages that already printed.
-   Changing the filter or range resets the ticks. The selection is per session.
-7. Press **Print**.
+2. Open the **PDF preview** tab to check the document. Pages are stacked
+   vertically — scroll down through all pages. Use the **Zoom in / Zoom out**
+   controls (50%–300%, with **Reset zoom**) to enlarge a page; zoomed pages can
+   be panned horizontally. Each page is rendered lazily (only when it comes
+   into view) and includes a `Page N` label plus *Selected for printing* or a
+   red *Not selected for printing* indicator. The preview shows the `Page N`
+   stamp when page numbers are enabled.
+3. Back on the **Print** tab, confirm the printer IP (default `192.168.18.45`,
+   port `631`, path `/ipp/print`) and press **Test** — it should show
+   *EPSON L3250 Series — idle*.
+4. Pick **paper size**, **Color / Black & White**, **copies**.
+5. Leave **Reverse page order** on for this printer (face-up tray).
+6. Optionally set a **page range** (`1-3, 5, 8-10`) and **odds/evens**.
+7. In **Pages to print**, every page is a checkbox. The filter sets the initial
+   ticks; tap any page to include or exclude it. This is also how you can print
+   a one-off subset. Changing the filter or range resets the ticks. The
+   selection is per session.
+8. Press **Print**.
+
+If a job fails or the app is closed mid-print, use **Print history → Continue**
+instead of re-selecting pages manually; it reloads only the remaining pages.
 
 Use the **moon / sun** button in the header to switch between light and dark
 mode. The app remembers your choice and reopens in that mode next time.
@@ -211,6 +228,19 @@ only* shows 2, 4, 6… and *Odd pages only* shows 1, 3, 5… — handy for colla
 manual duplex jobs. The preview refreshes to show the stamp when you toggle it.
 On Linux/desktop Ghostscript stamps the PDF before reordering/rendering; on
 Android the built-in `PdfRenderer` draws the same label on the page bitmap.
+
+### PDF preview tab
+
+The preview is rendered on the device as you scroll, one page at a time, with
+the same renderer used for printing (poppler/Ghostscript on desktop,
+`PdfRenderer` on Android). Pages are stacked in a vertical scrolling list with
+a page label, a *Selected for printing* / *Not selected for printing* marker, a
+scrollbar, and a **Refresh** button after changing preview options. The zoom
+controls scale pages from 50% to 300% in 25% steps; when zoomed wider than the
+window the page list can be scrolled horizontally. Rendered pages are cached
+in memory while the document is open, so scrolling back up is instant. Clicking
+**Print settings** returns to the Print tab without losing any settings or
+page selection.
 
 If something fails, the red error box has a **copy** icon next to the message.
 It copies the error, the current printer/settings details and the recent app

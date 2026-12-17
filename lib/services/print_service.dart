@@ -121,6 +121,28 @@ class PrintService {
     }
   }
 
+  /// Renders a single preview page for the PDF preview tab. Page 1 is also
+  /// produced by [preview]; this covers the pages reached with next/previous.
+  Future<Uint8List?> previewPage({
+    required File input,
+    required PrintOptions options,
+    required int page,
+  }) async {
+    final workDir = GhostscriptService.createWorkDir();
+    try {
+      final pdf = await _asPdf(input, options, workDir);
+      final png = await _renderer.previewPng(
+        pdf,
+        workDir,
+        page: page,
+        pageNumbers: options.pageNumbers,
+      );
+      return png == null ? null : await png.readAsBytes();
+    } finally {
+      await GhostscriptService.disposeWorkDir(workDir);
+    }
+  }
+
   Future<PrintOutcome> print({
     required File input,
     required PrintOptions options,

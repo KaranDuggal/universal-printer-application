@@ -40,8 +40,9 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
   late final PrintService _service = widget.service ?? PrintService();
+  late final TabController _tabs;
   final TextEditingController _hostController =
       TextEditingController(text: '192.168.18.45');
   final TextEditingController _rangeController = TextEditingController();
@@ -51,7 +52,13 @@ class _HomePageState extends State<HomePage> {
   String? _fileName;
   int? _fileSize;
   int? _pageCount;
-  Uint8List? _preview;
+  final Map<int, Future<Uint8List?>> _previewFutures =
+      <int, Future<Uint8List?>>{};
+  final ScrollController _previewScrollController = ScrollController();
+  double _previewZoom = 1.0;
+  static const double _minPreviewZoom = 0.5;
+  static const double _maxPreviewZoom = 3.0;
+  static const double _previewZoomStep = 0.25;
   final Set<int> _selectedPages = <int>{};
 
   bool _busy = false;
@@ -77,6 +84,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _tabs = TabController(length: 2, vsync: this);
     if (widget.bootstrapOnStart) _bootstrap();
     _loadHistory();
     _listenForIncomingFiles();
@@ -105,6 +113,8 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _tabs.dispose();
+    _previewScrollController.dispose();
     _hostController.dispose();
     _rangeController.dispose();
     super.dispose();
@@ -208,7 +218,8 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _file = file;
       _fileName = name;
-      _preview = null;
+      _previewFutures.clear();
+      _previewZoom = 1.0;
       _pageCount = null;
       _selectedPages.clear();
       _error = null;
@@ -226,6 +237,20 @@ class _HomePageState extends State<HomePage> {
     await _loadPreview();
   }
 
+  /// Lazily renders (and caches) one page for the vertical preview list.
+  Future<Uint8List?> _previewFutureFor(int page) {
+    final file = _file;
+    if (file == null) return Future<Uint8List?>.value(null);
+    return _previewFutures.putIfAbsent(
+      page,
+      () => _service.previewPage(
+        input: file,
+        options: _options,
+        page: page,
+      ),
+    );
+  }
+
   Future<void> _loadPreview() async {
     if (_file == null) return;
     setState(() {
@@ -240,7 +265,10 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       _log('Loaded ${outcome.pageCount} page(s)');
       setState(() {
-        _preview = outcome.pngBytes;
+        _previewFutures.clear();
+        if (outcome.pngBytes != null) {
+          _previewFutures[1] = Future<Uint8List?>.value(outcome.pngBytes);
+        }
         _pageCount = outcome.pageCount;
         if (previousCount != outcome.pageCount) {
           _selectedPages
@@ -329,7 +357,8 @@ class _HomePageState extends State<HomePage> {
       _fileName = record.fileName;
       _fileSize = null;
       _pageCount = null;
-      _preview = null;
+      _previewFutures.clear();
+      _previewZoom = 1.0;
       _options = options;
       _setRangeText(options.pageRange);
       _selectedPages
@@ -514,68 +543,109 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           children: [
             _buildHeader(context, scheme),
+            _buildTabBar(scheme),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 1240),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final wide = constraints.maxWidth >= 940;
-                        final left = Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildFileCard(context, scheme),
-                            const SizedBox(height: 16),
-                            if (_pageCount != null) ...[
-                              _buildPagesCard(context, scheme),
-                              const SizedBox(height: 16),
-                            ],
-                            _buildPreviewCard(context, scheme),
-                            const SizedBox(height: 16),
-                            _buildOrderCard(context, scheme),
-                            if (_history.isNotEmpty) ...[
-                              const SizedBox(height: 16),
-                              _buildHistoryCard(context, scheme),
-                            ],
-                          ],
-                        );
-                        final right = Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildPrinterCard(context, scheme),
-                            const SizedBox(height: 16),
-                            _buildSettingsCard(context, scheme),
-                            const SizedBox(height: 16),
-                            _buildActionCard(context, scheme),
-                          ],
-                        );
-                        if (wide) {
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(flex: 3, child: left),
-                              const SizedBox(width: 20),
-                              Expanded(flex: 2, child: right),
-                            ],
-                          );
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            left,
-                            const SizedBox(height: 16),
-                            right,
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ),
+              child: TabBarView(
+                controller: _tabs,
+                children: [
+                  _buildPrintTab(context, scheme),
+                  _buildPreviewTab(context, scheme),
+                ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabBar(ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
+      child: Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 460),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: TabBar(
+            controller: _tabs,
+            dividerHeight: 0,
+            indicatorSize: TabBarIndicatorSize.tab,
+            indicator: BoxDecoration(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            labelColor: scheme.onPrimary,
+            unselectedLabelColor: scheme.onSurfaceVariant,
+            labelStyle: const TextStyle(fontWeight: FontWeight.w600),
+            tabs: const [
+              Tab(height: 40, text: 'Print'),
+              Tab(height: 40, text: 'PDF preview'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrintTab(BuildContext context, ColorScheme scheme) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 32),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1240),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 940;
+              final left = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildFileCard(context, scheme),
+                  const SizedBox(height: 16),
+                  if (_pageCount != null) ...[
+                    _buildPagesCard(context, scheme),
+                    const SizedBox(height: 16),
+                  ],
+                  _buildOrderCard(context, scheme),
+                  if (_history.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _buildHistoryCard(context, scheme),
+                  ],
+                ],
+              );
+              final right = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildPrinterCard(context, scheme),
+                  const SizedBox(height: 16),
+                  _buildSettingsCard(context, scheme),
+                  const SizedBox(height: 16),
+                  _buildActionCard(context, scheme),
+                ],
+              );
+              if (wide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: left),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 2, child: right),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  left,
+                  const SizedBox(height: 16),
+                  right,
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -585,29 +655,30 @@ class _HomePageState extends State<HomePage> {
     final printer = _printer;
     final online = printer != null;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: [scheme.primary, scheme.tertiary],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(14),
+    final brand = Row(
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [scheme.primary, scheme.tertiary],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
             ),
-            child: Icon(Icons.print_rounded, color: scheme.onPrimary),
+            borderRadius: BorderRadius.circular(14),
           ),
-          const SizedBox(width: 14),
-          Column(
+          child: Icon(Icons.print_rounded, color: scheme.onPrimary),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 'Universal Printer Application',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
@@ -615,41 +686,80 @@ class _HomePageState extends State<HomePage> {
               ),
               Text(
                 'Direct IPP printing · no server',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
               ),
             ],
           ),
-          Expanded(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+        ),
+      ],
+    );
+    final themeButton = IconButton(
+      onPressed: widget.onToggleTheme,
+      tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
+      color: scheme.onSurface,
+      icon: Icon(
+        isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+      ),
+    );
+    final printerChip = _PrinterChip(
+      online: online,
+      checking: _checkingPrinter,
+      label: online
+          ? '${printer.makeAndModel} · ${printer.state}'
+          : (_printerError != null ? 'Printer offline' : 'Checking...'),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Keep the theme toggle reachable on narrow phone screens instead of
+        // letting the brand row push it off the right edge.
+        final compact = constraints.maxWidth < 620;
+        if (compact) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                IconButton(
-                  onPressed: widget.onToggleTheme,
-                  tooltip:
-                      isDark ? 'Switch to light mode' : 'Switch to dark mode',
-                  icon: Icon(
-                    isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: _PrinterChip(
-                    online: online,
-                    checking: _checkingPrinter,
-                    label: online
-                        ? '${printer.makeAndModel} · ${printer.state}'
-                        : (_printerError != null
-                            ? 'Printer offline'
-                            : 'Checking...'),
-                  ),
+                brand,
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    themeButton,
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: printerChip,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+          child: Row(
+            children: [
+              Expanded(child: brand),
+              const SizedBox(width: 12),
+              themeButton,
+              const SizedBox(width: 4),
+              Flexible(
+                flex: 0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: printerChip,
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -876,48 +986,397 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _buildPreviewCard(BuildContext context, ColorScheme scheme) {
-    return _SectionCard(
-      icon: Icons.image_outlined,
-      title: 'Preview',
-      child: Container(
-        height: 300,
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: _preview != null
-            ? InteractiveViewer(
-                maxScale: 4,
-                child: Center(
-                  child: Image.memory(
-                    _preview!,
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                  ),
+  Widget _buildPreviewTab(BuildContext context, ColorScheme scheme) {
+    if (_file == null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.picture_as_pdf_outlined,
+                    size: 56, color: scheme.primary),
+                const SizedBox(height: 14),
+                Text(
+                  'Choose a document to preview',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
                 ),
-              )
-            : Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.picture_as_pdf_outlined,
-                        size: 38, color: scheme.outline),
-                    const SizedBox(height: 8),
-                    Text(
-                      _file == null
-                          ? 'No document selected'
-                          : (_busy ? 'Generating preview...' : 'No preview'),
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
+                const SizedBox(height: 6),
+                Text(
+                  'PDF, JPG and PNG files can be previewed page by page '
+                  'before printing.',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 18),
+                FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _pickFile,
+                  icon: const Icon(Icons.folder_open_rounded),
+                  label: const Text('Browse files'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1240),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                  ],
+                    child: Icon(Icons.insert_drive_file_rounded,
+                        color: scheme.primary, size: 24),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _fileName ?? 'Selected document',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (_pageCount != null) '$_pageCount pages',
+                            if (_fileSize != null) _humanSize(_fileSize!),
+                          ].join(' · '),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _pickFile,
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: const Text('Change'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _buildPreviewToolbar(context, scheme),
+              const SizedBox(height: 12),
+              Expanded(child: _buildPreviewList(context, scheme)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _setPreviewZoom(double zoom) {
+    final next = zoom.clamp(_minPreviewZoom, _maxPreviewZoom).toDouble();
+    if (next == _previewZoom) return;
+    setState(() => _previewZoom = next);
+  }
+
+  Widget _buildPreviewToolbar(BuildContext context, ColorScheme scheme) {
+    final total = _pageCount;
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.view_agenda_outlined,
+                size: 18, color: scheme.primary),
+            const SizedBox(width: 6),
+            Text(
+              total == null
+                  ? 'Loading pages...'
+                  : '$total page(s) · scroll vertically',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                  ),
+            ),
+          ],
+        ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'Zoom out',
+              onPressed: _previewZoom > _minPreviewZoom
+                  ? () => _setPreviewZoom(_previewZoom - _previewZoomStep)
+                  : null,
+              icon: const Icon(Icons.zoom_out_rounded),
+            ),
+            Container(
+              constraints: const BoxConstraints(minWidth: 52),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: scheme.primary.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '${(_previewZoom * 100).round()}%',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: 'Zoom in',
+              onPressed: _previewZoom < _maxPreviewZoom
+                  ? () => _setPreviewZoom(_previewZoom + _previewZoomStep)
+                  : null,
+              icon: const Icon(Icons.zoom_in_rounded),
+            ),
+            IconButton(
+              tooltip: 'Reset zoom',
+              onPressed: _previewZoom != 1.0
+                  ? () => _setPreviewZoom(1.0)
+                  : null,
+              icon: const Icon(Icons.fit_screen_rounded),
+            ),
+          ],
+        ),
+        TextButton.icon(
+          onPressed: _busy ? null : _loadPreview,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Refresh'),
+        ),
+        FilledButton.tonalIcon(
+          onPressed: () => _tabs.animateTo(0),
+          icon: const Icon(Icons.tune_rounded, size: 18),
+          label: const Text('Print settings'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPreviewList(BuildContext context, ColorScheme scheme) {
+    final total = _pageCount;
+    if (total == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_busy)
+              const CircularProgressIndicator(strokeWidth: 2.5)
+            else
+              Icon(Icons.picture_as_pdf_outlined,
+                  size: 42, color: scheme.outline),
+            const SizedBox(height: 12),
+            Text(
+              _busy ? 'Loading pages...' : 'Preview is not available.',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodyMedium
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      );
+    }
+    if (total == 0) {
+      return Center(
+        child: Text(
+          'This document has no pages.',
+          style: Theme.of(context)
+              .textTheme
+              .bodyMedium
+              ?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewportWidth = constraints.maxWidth;
+        const maxBaseWidth = 820.0;
+        final baseWidth = viewportWidth < maxBaseWidth
+            ? (viewportWidth - 14).clamp(120.0, maxBaseWidth).toDouble()
+            : maxBaseWidth;
+        final pageWidth = baseWidth * _previewZoom;
+        final contentWidth = pageWidth + 14 > viewportWidth
+            ? pageWidth + 14
+            : viewportWidth;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: contentWidth,
+            height: constraints.maxHeight,
+            child: Scrollbar(
+              controller: _previewScrollController,
+              thumbVisibility: true,
+              child: ListView.separated(
+                controller: _previewScrollController,
+                padding: const EdgeInsets.fromLTRB(2, 2, 12, 12),
+                itemCount: total,
+                separatorBuilder: (_, _) => const SizedBox(height: 18),
+                itemBuilder: (context, index) => _buildPreviewPage(
+                  context,
+                  scheme,
+                  index + 1,
+                  pageWidth,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPreviewPage(
+    BuildContext context,
+    ColorScheme scheme,
+    int page,
+    double pageWidth,
+  ) {
+    return Center(
+      child: SizedBox(
+        width: pageWidth,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Text(
+                    'Page $page',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _selectedPages.contains(page)
+                          ? 'Selected for printing'
+                          : 'Not selected for printing',
+                      textAlign: TextAlign.end,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: _selectedPages.contains(page)
+                                ? scheme.primary
+                                : scheme.error,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: scheme.outlineVariant),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: FutureBuilder<Uint8List?>(
+                future: _previewFutureFor(page),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const SizedBox(
+                      height: 320,
+                      child: Center(
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    );
+                  }
+                  final bytes = snapshot.data;
+                  final error = snapshot.error;
+                  if (bytes == null || error != null) {
+                    return SizedBox(
+                      height: 260,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.broken_image_outlined,
+                                  size: 34, color: scheme.error),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Could not render page $page.',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(color: scheme.error),
+                              ),
+                              if (error != null) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  _friendly(error),
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  return Image.memory(
+                    bytes,
+                    width: double.infinity,
+                    fit: BoxFit.fitWidth,
+                    gaplessPlayback: true,
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1319,6 +1778,7 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           DropdownButtonFormField<PaperSize>(
+            isExpanded: true,
             initialValue: _options.paper,
             decoration: const InputDecoration(
               labelText: 'Paper size',
@@ -1412,6 +1872,7 @@ class _HomePageState extends State<HomePage> {
           ),
           const Divider(height: 28),
           DropdownButtonFormField<PageSelection>(
+            isExpanded: true,
             // Recreate the field when the selection changes programmatically
             // (e.g. manual page taps switch it to "Custom page range").
             key: ValueKey('pages-${_options.selection.name}'),
@@ -1456,6 +1917,7 @@ class _HomePageState extends State<HomePage> {
           ],
           const SizedBox(height: 16),
           DropdownButtonFormField<PrintQuality>(
+            isExpanded: true,
             initialValue: _options.quality,
             decoration: const InputDecoration(
               labelText: 'Quality',
