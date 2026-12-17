@@ -11,7 +11,13 @@ import '../services/print_service.dart';
 import '../services/render_service.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onToggleTheme, this.initialFile});
+  const HomePage({
+    super.key,
+    this.onToggleTheme,
+    this.initialFile,
+    this.service,
+    this.bootstrapOnStart = true,
+  });
 
   /// Switches between light and dark mode; the parent persists the choice.
   final VoidCallback? onToggleTheme;
@@ -19,12 +25,18 @@ class HomePage extends StatefulWidget {
   /// A file handed to the app by the desktop environment ("Open with").
   final File? initialFile;
 
+  /// Overridable for tests; the app uses the default service.
+  final PrintService? service;
+
+  /// Tests can disable the startup tool check / automatic probe.
+  final bool bootstrapOnStart;
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  final PrintService _service = PrintService();
+  late final PrintService _service = widget.service ?? PrintService();
   final TextEditingController _hostController =
       TextEditingController(text: '192.168.18.45');
   final TextEditingController _rangeController = TextEditingController();
@@ -48,11 +60,12 @@ class _HomePageState extends State<HomePage> {
   PrinterInfo? _printer;
   String? _printerError;
   bool _checkingPrinter = false;
+  bool _duplexGuideShown = false;
 
   @override
   void initState() {
     super.initState();
-    _bootstrap();
+    if (widget.bootstrapOnStart) _bootstrap();
     _listenForIncomingFiles();
     final initial = widget.initialFile;
     if (initial != null) {
@@ -112,10 +125,17 @@ class _HomePageState extends State<HomePage> {
     try {
       final info = await _service.probe(_options);
       if (!mounted) return;
+      final duplex = switch (info.supportsDuplex) {
+        true => 'automatic duplex supported',
+        false => 'automatic duplex not supported',
+        null => 'duplex support unknown',
+      };
       _log(
-        'Printer online: ${info.makeAndModel} · ${info.state} (${info.reasons})',
+        'Printer online: ${info.makeAndModel} · ${info.state} (${info.reasons})'
+        ' · $duplex',
       );
       setState(() => _printer = info);
+      _maybeShowDuplexGuide();
     } catch (e) {
       if (!mounted) return;
       _log('Printer check failed: ${_friendly(e)}');
@@ -126,6 +146,199 @@ class _HomePageState extends State<HomePage> {
     } finally {
       if (mounted) setState(() => _checkingPrinter = false);
     }
+  }
+
+  /// Shows the manual two-pass duplex guide on launch when the printer
+  /// reports that it cannot print on both sides automatically.
+  void _maybeShowDuplexGuide() {
+    if (_duplexGuideShown) return;
+    final printer = _printer;
+    if (printer == null || printer.supportsDuplex != false) return;
+    _duplexGuideShown = true;
+    // Wait for the current frame so the dialog opens over a built UI.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _showDuplexGuide();
+    });
+  }
+
+  Future<void> _showDuplexGuide() async {
+    _duplexGuideShown = true;
+    final printer = _printer;
+    final supportsDuplex = printer?.supportsDuplex;
+    final intro = switch (supportsDuplex) {
+      false =>
+        'This printer prints on one side of the paper at a time. '
+            'To print on both sides, print in two passes:',
+      true =>
+        'This printer supports automatic duplex, but this app currently '
+            'sends one-sided jobs. To print on both sides from this app, '
+            'use this two-pass method:',
+      null =>
+        'The printer did not report whether it supports automatic duplex. '
+            'If it prints on one side at a time, use this two-pass method:',
+    };
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final scheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          icon: Icon(Icons.auto_stories_outlined, color: scheme.primary),
+          title: const Text('Printing on both sides'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    intro,
+                    style: Theme.of(dialogContext).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 16),
+                  _duplexStep(
+                    dialogContext,
+                    1,
+                    'Print the even pages',
+                    'Set Pages to Even pages only, turn Reverse page order ON, '
+                        'then press Print. Wait until every sheet has come out.',
+                    const ['Even pages only', 'Reverse ON'],
+                  ),
+                  const SizedBox(height: 12),
+                  _duplexStep(
+                    dialogContext,
+                    2,
+                    'Flip the stack',
+                    'Take the printed stack out, flip the whole stack over, '
+                        'and put it back in the input tray. Do not shuffle or '
+                        'reorder the sheets.',
+                    const ['Flip the stack', 'Same order'],
+                  ),
+                  const SizedBox(height: 12),
+                  _duplexStep(
+                    dialogContext,
+                    3,
+                    'Print the odd pages',
+                    'Set Pages to Odd pages only, keep Reverse page order ON, '
+                        'then press Print. The blank sides get the odd pages.',
+                    const ['Odd pages only', 'Reverse ON'],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.07),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.lightbulb_outline_rounded,
+                            size: 18, color: scheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Try a 2-page document first to confirm which way '
+                            'to flip the stack. Keep the same document and '
+                            'paper size for both passes.',
+                            style: Theme.of(dialogContext)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Got it'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _duplexStep(
+    BuildContext context,
+    int number,
+    String title,
+    String body,
+    List<String> chips,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        border: Border.all(color: scheme.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 12,
+                backgroundColor: scheme.primary,
+                foregroundColor: scheme.onPrimary,
+                child: Text(
+                  '$number',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(body, style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final chip in chips)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    chip,
+                    style: TextStyle(
+                      color: scheme.primary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _pickFile() async {
@@ -879,6 +1092,47 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
           ),
+          if (printer != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  switch (printer.supportsDuplex) {
+                    true => Icons.content_copy_rounded,
+                    false => Icons.flip_rounded,
+                    null => Icons.help_outline_rounded,
+                  },
+                  size: 15,
+                  color: printer.supportsDuplex == false
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    switch (printer.supportsDuplex) {
+                      true => 'Automatic duplex: supported',
+                      false =>
+                        'Automatic duplex: not supported · two-pass printing '
+                            'needed for both sides',
+                      null => 'Automatic duplex: not reported by the printer',
+                    },
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: printer.supportsDuplex == false
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+                if (printer.supportsDuplex == false)
+                  TextButton(
+                    onPressed: _busy ? null : _showDuplexGuide,
+                    child: const Text('Guide'),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
             'Talks directly to ${_options.printerUri}',
@@ -1049,6 +1303,15 @@ class _HomePageState extends State<HomePage> {
                       dpi: value == PrintQuality.high ? 600 : 300,
                     ));
                   },
+          ),
+          const Divider(height: 28),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _showDuplexGuide,
+              icon: const Icon(Icons.auto_stories_outlined, size: 18),
+              label: const Text('How to print on both sides'),
+            ),
           ),
         ],
       ),

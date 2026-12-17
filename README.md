@@ -170,6 +170,23 @@ directly to IPP printers.
 Use the **moon / sun** button in the header to switch between light and dark
 mode. The app remembers your choice and reopens in that mode next time.
 
+### Printing on both sides (manual duplex)
+
+The app asks the printer which `sides` it supports over IPP
+(`sides-supported`, or the older `duplex-supported` attribute) when it checks
+the printer. For a single-sided printer such as the EPSON L3250/L3252 series,
+a guide opens automatically at launch and a **Guide** button stays next to the
+duplex status in the Printer card. The same guide is always available under
+**Settings → How to print on both sides**.
+
+1. **Even pages + Reverse order** → print, and wait for every sheet.
+2. **Flip the stack** over and put it back in the input tray (don't reorder).
+3. **Odd pages + Reverse order** → print. The blank sides get the odd pages.
+
+Try a 2-page document first to confirm the flip direction. Duplex-capable
+printers show *Automatic duplex: supported*; the app still sends one-sided
+jobs, so the two-pass method works there too.
+
 The **Print order** card always shows exactly which pages will be sent, in order.
 
 If something fails, the red error box has a **copy** icon next to the message.
@@ -224,7 +241,10 @@ log, ready to paste into a bug report.
   Kotlin method channel) + Dart PWG encoder (`sgray_8` / `srgb_8`), no external
   binaries needed. Debug APK: `fvm flutter build apk --debug`.
 - [ ] iOS: same architecture needs an iOS PDF renderer (e.g. `CGPDFDocument`)
-- [ ] Duplex + borderless options where the printer supports them
+- [x] Detects automatic duplex support over IPP and shows a manual two-pass
+  duplex guide for single-sided printers
+- [ ] Native duplex job option (`sides=two-sided-*`) where the printer supports it
+- [ ] Borderless options where the printer supports them
 
 > **Mobile note:** Android/iOS cannot send arbitrary IPP from the system dialog, but
 > this app *is* the IPP client, so it can print directly. On Android the PDF is

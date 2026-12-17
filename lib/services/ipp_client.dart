@@ -248,6 +248,10 @@ class IppClient {
     w.attrString(_tagKeyword, 'requested-attributes', 'printer-state');
     w.attrString(_tagKeyword, 'requested-attributes', 'printer-state-reasons');
     w.attrString(_tagKeyword, 'requested-attributes', 'printer-location');
+    // Used to tell automatic duplex printers from single-sided ones.
+    w.attrString(_tagKeyword, 'requested-attributes', 'sides-supported');
+    w.attrString(_tagKeyword, 'requested-attributes', 'sides-default');
+    w.attrString(_tagKeyword, 'requested-attributes', 'duplex-supported');
     w.u8(_endOfAttributes);
     return w.takeBytes();
   }
@@ -376,6 +380,12 @@ class IppResponse {
   }
 
   String? text(String name) => first(name)?.asText;
+
+  /// Every value of a 1setOf attribute, e.g. `sides-supported`.
+  List<String> texts(String name) =>
+      (attributes[name] ?? const <IppAttribute>[])
+          .map((attribute) => attribute.asText)
+          .toList();
 
   int? integer(String name) => first(name)?.asInt;
 

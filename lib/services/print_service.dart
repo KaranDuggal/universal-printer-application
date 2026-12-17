@@ -12,11 +12,37 @@ class PrinterInfo {
     required this.makeAndModel,
     required this.state,
     required this.reasons,
+    this.supportsDuplex,
   });
 
   final String makeAndModel;
   final String state;
   final String reasons;
+
+  /// Whether the printer can print both sides automatically.
+  ///
+  /// `null` means the printer did not report anything we could use.
+  final bool? supportsDuplex;
+}
+
+/// Reads IPP duplex capabilities.
+///
+/// Standard attribute is `sides-supported` (`one-sided`,
+/// `two-sided-long-edge`, `two-sided-short-edge`); older printers use the
+/// boolean `duplex-supported`. Some Epson EcoTank models omit both over IPP,
+/// so a small model fallback keeps the manual-duplex hint working for them.
+bool? inferDuplexSupport(IppResponse response, {required String makeAndModel}) {
+  final sides = response.texts('sides-supported');
+  if (sides.isNotEmpty) {
+    return sides.any((side) => side.startsWith('two-sided'));
+  }
+
+  final duplexSupported = response.boolean('duplex-supported');
+  if (duplexSupported != null) return duplexSupported;
+
+  final model = makeAndModel.toLowerCase();
+  if (RegExp(r'\bl325[0-5]\b').hasMatch(model)) return false;
+  return null;
 }
 
 class PreviewOutcome {
@@ -58,10 +84,16 @@ class PrintService {
     if (!response.isSuccess) {
       throw Exception('Printer error: ${response.statusMessage}');
     }
+    final makeAndModel =
+        response.text('printer-make-and-model') ?? 'Unknown printer';
     return PrinterInfo(
-      makeAndModel: response.text('printer-make-and-model') ?? 'Unknown printer',
+      makeAndModel: makeAndModel,
       state: printerStateText(response.integer('printer-state') ?? 0),
       reasons: response.text('printer-state-reasons') ?? 'none',
+      supportsDuplex: inferDuplexSupport(
+        response,
+        makeAndModel: makeAndModel,
+      ),
     );
   }
 
