@@ -137,6 +137,30 @@ and Poppler for Windows on `PATH`, or a `tools\gs` and `tools\poppler` folder
 placed next to `myprinter.exe` in the same layout as the workflow artifact.
 The app checks its own `tools` folder first, then `PATH`.
 
+### Microsoft Store MSIX
+
+The workflow also builds an unsigned MSIX package for Microsoft Store
+submission:
+
+1. Reserve the app name in **Partner Center**.
+2. Open **Product management → Product identity** and copy:
+   - **Package/Identity/Name** → `msix_config.identity_name`
+   - **Package/Identity/Publisher** → `msix_config.publisher`
+   - **Package/Properties/PublisherDisplayName** →
+     `msix_config.publisher_display_name`
+
+   Replace the placeholder values in `pubspec.yaml` with those exact values.
+3. Push and run **Windows build**; download the **`universal-printer-msix`**
+   artifact (`build/store/UniversalPrinter.msix`).
+4. Upload that `.msix` on the **Packages** page of the Partner Center
+   submission. The Store re-signs it automatically — no code-signing
+   certificate is needed for Store distribution.
+
+The MSIX version comes from the first three parts of `version:` in
+`pubspec.yaml` (currently `1.0.22.0`); increase it for every Store update.
+Local Store-package build: `flutter build windows --release`, bundle tools if
+needed, then `dart run msix:create --store`.
+
 ### Self-tests
 
 ```bash

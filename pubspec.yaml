@@ -50,6 +50,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  msix: ^3.18.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -92,3 +93,18 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# Microsoft Store (MSIX) packaging configuration.
+# Replace identity_name, publisher and publisher_display_name with the values
+# shown in Partner Center -> your app -> Product management -> Product identity.
+msix_config:
+  display_name: Universal Printer Application
+  publisher_display_name: Karan Duggal
+  identity_name: KaranDuggal.UniversalPrinterApplication
+  publisher: CN=KaranDuggal
+  logo_path: assets/app_icon.png
+  capabilities: internetClient, privateNetworkClientServer
+  store: true
+  build_windows: false
+  output_path: build/store
+  output_name: UniversalPrinter

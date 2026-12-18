@@ -75,3 +75,14 @@ jobs:
           path: build/windows/x64/runner/Release/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Build Microsoft Store MSIX
+        run: dart run msix:create --store
+
+      - name: Upload MSIX package
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-printer-msix
+          path: build/store/*.msix
+          if-no-files-found: error
+          retention-days: 14
