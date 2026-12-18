@@ -159,7 +159,7 @@ After testing the generated `.snap`, upload it and release the returned revision
 to the stable channel:
 
 ```bash
-snapcraft upload universal-printer_1.0.20_amd64.snap
+snapcraft upload universal-printer_1.0.21_amd64.snap
 snapcraft release universal-printer <revision> stable
 ```
 
@@ -176,7 +176,8 @@ The window has two centered tabs:
 - **PDF preview** — full document preview you can scroll through vertically
   before printing.
 
-1. **Choose a PDF or photo** (JPG/PNG).
+1. **Choose a PDF or photo** (JPG/PNG), or drag and drop a file onto the
+   Print tab. A drop overlay confirms when a dragged file can be released.
 2. Open the **PDF preview** tab to check the document. Pages are stacked
    vertically — scroll down through all pages. Use the **Zoom in / Zoom out**
    controls (50%–300%, with **Reset zoom**) to enlarge a page; zoomed pages can

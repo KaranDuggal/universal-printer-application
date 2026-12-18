@@ -1,6 +1,6 @@
 name: universal-printer
 title: Universal Printer Application
-version: "1.0.20"
+version: "1.0.21"
 summary: Print directly to network printers over IPP
 description: |
   Universal Printer Application prints PDF and image files directly to
@@ -10,6 +10,7 @@ description: |
   - Direct IPP/IPPS printing (tested with the EPSON L3250 Series)
   - Page range, odd/even filters, manual page selection and reverse order
   - Full-page PDF preview with vertical scroll, lazy rendering and 50–300% zoom
+  - Drag and drop PDF/JPG/PNG files onto the Print tab
   - True colour output and real black & white rendering
   - Paper size, copies and print quality control
   - Light and dark themes

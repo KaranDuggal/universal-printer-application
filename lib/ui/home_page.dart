@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -40,11 +41,13 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
+class _HomePageState extends State<HomePage>
+    with SingleTickerProviderStateMixin {
   late final PrintService _service = widget.service ?? PrintService();
   late final TabController _tabs;
-  final TextEditingController _hostController =
-      TextEditingController(text: '192.168.18.45');
+  final TextEditingController _hostController = TextEditingController(
+    text: '192.168.18.45',
+  );
   final TextEditingController _rangeController = TextEditingController();
 
   PrintOptions _options = const PrintOptions();
@@ -73,6 +76,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   String? _printerError;
   bool _checkingPrinter = false;
   bool _duplexGuideShown = false;
+  bool _draggingFile = false;
 
   final PrintHistoryStore _historyStore = PrintHistoryStore();
   List<PrintJobRecord> _history = <PrintJobRecord>[];
@@ -102,13 +106,15 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       _log('Received file from Android: ${file.path}');
       _openFile(file, file.uri.pathSegments.last);
     });
-    IncomingFile.initial().then((file) async {
-      if (file == null || !mounted) return;
-      _log('Opened file from Android: ${file.path}');
-      await _openFile(file, file.uri.pathSegments.last);
-    }).catchError((Object e) {
-      _log('Could not read incoming file: $e');
-    });
+    IncomingFile.initial()
+        .then((file) async {
+          if (file == null || !mounted) return;
+          _log('Opened file from Android: ${file.path}');
+          await _openFile(file, file.uri.pathSegments.last);
+        })
+        .catchError((Object e) {
+          _log('Could not read incoming file: $e');
+        });
   }
 
   @override
@@ -130,8 +136,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
       if (missing.isNotEmpty) {
         _log('Missing tools: ${missing.join(', ')}');
-        setState(() => _error =
-            'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.');
+        setState(
+          () => _error =
+              'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.',
+        );
         return;
       }
       _log('Ghostscript and poppler found');
@@ -204,6 +212,51 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     await _openFile(File(picked.path), picked.name);
   }
 
+  static const Set<String> _supportedExtensions = {'pdf', 'jpg', 'jpeg', 'png'};
+
+  /// Opens the first supported PDF/photo dropped onto the window.
+  Future<void> _handleDrop(DropDoneDetails details) async {
+    if (!mounted) return;
+    setState(() => _draggingFile = false);
+    if (_busy) return;
+
+    for (final item in details.files) {
+      final rawName = item.name.isNotEmpty
+          ? item.name
+          : item.path.split(RegExp(r'[/\\]')).last;
+      final name = rawName.isEmpty ? 'document' : rawName;
+      final dot = name.lastIndexOf('.');
+      final extension = dot >= 0 ? name.substring(dot + 1).toLowerCase() : '';
+      if (!_supportedExtensions.contains(extension)) continue;
+
+      _log('Dropped file: $name');
+      var file = File(item.path);
+      if (!file.existsSync()) {
+        // Content URIs (Android) and file promises (macOS) have no readable
+        // path; copy their bytes into a temporary file instead.
+        try {
+          final bytes = await item.readAsBytes();
+          final tempDir = await Directory.systemTemp.createTemp(
+            'myprinter_drop_',
+          );
+          file = File('${tempDir.path}${Platform.pathSeparator}$name');
+          await file.writeAsBytes(bytes, flush: true);
+        } catch (e) {
+          _log('Could not read dropped file: $e');
+          continue;
+        }
+      }
+      final resolved = file;
+      await _openFile(resolved, name);
+      return;
+    }
+
+    setState(() {
+      _error = 'Only PDF, JPG and PNG files can be printed.';
+      _success = null;
+    });
+  }
+
   /// Loads [file] into the page, whether picked in-app or received from
   /// another app.
   Future<void> _openFile(File file, String name) async {
@@ -243,11 +296,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (file == null) return Future<Uint8List?>.value(null);
     return _previewFutures.putIfAbsent(
       page,
-      () => _service.previewPage(
-        input: file,
-        options: _options,
-        page: page,
-      ),
+      () => _service.previewPage(input: file, options: _options, page: page),
     );
   }
 
@@ -335,9 +384,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (!await file.exists()) {
       _log('Cannot continue job: file not found at ${record.filePath}');
       if (mounted) {
-        setState(() => _error =
-            'Cannot continue this job because the original file is no '
-            'longer available:\n${record.filePath}');
+        setState(
+          () => _error =
+              'Cannot continue this job because the original file is no '
+              'longer available:\n${record.filePath}',
+        );
       }
       return;
     }
@@ -392,13 +443,15 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     // Continuing the same remaining pages keeps the pages accepted earlier in
     // the totals, so history moves from "2 of 5 sent" to "5 of 5 sent" rather
     // than resetting. If the user picked a different set, start a fresh count.
-    final samePages = existing != null &&
+    final samePages =
+        existing != null &&
         initialOrder.length == existing.remainingPages.length &&
         initialOrder.toSet().containsAll(existing.remainingPages);
     final priorSent = samePages ? existing.sentPages : 0;
     final total = priorSent + initialOrder.length;
     final createdAt = existing?.createdAt ?? DateTime.now();
-    final fileName = _fileName ??
+    final fileName =
+        _fileName ??
         (file.uri.pathSegments.isEmpty
             ? 'document'
             : file.uri.pathSegments.last);
@@ -434,7 +487,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       );
       await PrintKeepAlive.start(
         title: 'Printing $fileName',
-        text: 'You can minimize the app or turn off the screen — '
+        text:
+            'You can minimize the app or turn off the screen — '
             'printing continues in the background.',
       );
       var lastStage = '';
@@ -462,22 +516,22 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       _jobId = null;
       final jobIds = [
         for (final response in outcome.responses)
-          if (response.integer('job-id') != null)
-            response.integer('job-id')!,
+          if (response.integer('job-id') != null) response.integer('job-id')!,
       ];
       final order = outcome.order.join(', ');
       final jobsLabel = jobIds.isEmpty
           ? ''
           : jobIds.length == 1
-              ? ' · job #${jobIds.first}'
-              : ' · jobs ${jobIds.map((id) => '#$id').join(', ')}';
+          ? ' · job #${jobIds.first}'
+          : ' · jobs ${jobIds.map((id) => '#$id').join(', ')}';
       _log(
         'Job${jobIds.length > 1 ? 's' : ''} sent$jobsLabel · '
         '${outcome.pageCount} page(s) · order ${outcome.order.first}..'
         '${outcome.order.last}',
       );
       setState(() {
-        _success = 'Sent ${outcome.pageCount} page(s)$jobsLabel.\n'
+        _success =
+            'Sent ${outcome.pageCount} page(s)$jobsLabel.\n'
             'Page order: $order';
       });
       await _probe();
@@ -499,7 +553,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   void _update(PrintOptions next) {
-    final filtersChanged = next.selection != _options.selection ||
+    final filtersChanged =
+        next.selection != _options.selection ||
         next.pageRange != _options.pageRange;
     setState(() {
       _options = next;
@@ -592,89 +647,164 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   Widget _buildPrintTab(BuildContext context, ColorScheme scheme) {
-    return Column(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1240),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 940;
-                    final fileCard = _buildFileCard(context, scheme);
-                    final pagesCard =
-                        _pageCount != null ? _buildPagesCard(context, scheme) : null;
-                    final orderCard = _buildOrderCard(context, scheme);
-                    final historyCard =
-                        _history.isNotEmpty ? _buildHistoryCard(context, scheme) : null;
-                    final printerCard = _buildPrinterCard(context, scheme);
-                    final settingsCard = _buildSettingsCard(context, scheme);
-                    if (wide) {
-                      final left = Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          fileCard,
-                          const SizedBox(height: 16),
-                          if (pagesCard != null) ...[
-                            pagesCard,
-                            const SizedBox(height: 16),
-                          ],
-                          orderCard,
-                          if (historyCard != null) ...[
-                            const SizedBox(height: 16),
-                            historyCard,
-                          ],
-                        ],
-                      );
-                      final right = Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          printerCard,
-                          const SizedBox(height: 16),
-                          settingsCard,
-                        ],
-                      );
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 3, child: left),
-                          const SizedBox(width: 20),
-                          Expanded(flex: 2, child: right),
-                        ],
-                      );
-                    }
-                    // Phone layout: document → settings → pages → order →
-                    // printer (history stays at the end when present).
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        fileCard,
-                        const SizedBox(height: 16),
-                        settingsCard,
-                        if (pagesCard != null) ...[
-                          const SizedBox(height: 16),
-                          pagesCard,
-                        ],
-                        const SizedBox(height: 16),
-                        orderCard,
-                        if (historyCard != null) ...[
-                          const SizedBox(height: 16),
-                          historyCard,
-                        ],
-                        const SizedBox(height: 16),
-                        printerCard,
+    return DropTarget(
+      enable: !_busy,
+      onDragEntered: (_) {
+        if (!_draggingFile) setState(() => _draggingFile = true);
+      },
+      onDragExited: (_) {
+        if (_draggingFile) setState(() => _draggingFile = false);
+      },
+      onDragDone: _handleDrop,
+      child: Stack(
+        children: [
+          Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1240),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final wide = constraints.maxWidth >= 940;
+                          final fileCard = _buildFileCard(context, scheme);
+                          final pagesCard = _pageCount != null
+                              ? _buildPagesCard(context, scheme)
+                              : null;
+                          final orderCard = _buildOrderCard(context, scheme);
+                          final historyCard = _history.isNotEmpty
+                              ? _buildHistoryCard(context, scheme)
+                              : null;
+                          final printerCard = _buildPrinterCard(
+                            context,
+                            scheme,
+                          );
+                          final settingsCard = _buildSettingsCard(
+                            context,
+                            scheme,
+                          );
+                          if (wide) {
+                            final left = Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                fileCard,
+                                const SizedBox(height: 16),
+                                if (pagesCard != null) ...[
+                                  pagesCard,
+                                  const SizedBox(height: 16),
+                                ],
+                                orderCard,
+                                if (historyCard != null) ...[
+                                  const SizedBox(height: 16),
+                                  historyCard,
+                                ],
+                              ],
+                            );
+                            final right = Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                printerCard,
+                                const SizedBox(height: 16),
+                                settingsCard,
+                              ],
+                            );
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(flex: 3, child: left),
+                                const SizedBox(width: 20),
+                                Expanded(flex: 2, child: right),
+                              ],
+                            );
+                          }
+                          // Phone layout: document → settings → pages → order →
+                          // printer (history stays at the end when present).
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              fileCard,
+                              const SizedBox(height: 16),
+                              settingsCard,
+                              if (pagesCard != null) ...[
+                                const SizedBox(height: 16),
+                                pagesCard,
+                              ],
+                              const SizedBox(height: 16),
+                              orderCard,
+                              if (historyCard != null) ...[
+                                const SizedBox(height: 16),
+                                historyCard,
+                              ],
+                              const SizedBox(height: 16),
+                              printerCard,
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _buildPrintBar(context, scheme),
+            ],
+          ),
+          if (_draggingFile)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  color: scheme.primary.withValues(alpha: 0.14),
+                  alignment: Alignment.center,
+                  child: Container(
+                    margin: const EdgeInsets.all(24),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 28,
+                      vertical: 22,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surface,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: scheme.primary, width: 2),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
+                        ),
                       ],
-                    );
-                  },
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.file_download_outlined,
+                          size: 40,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Drop to open',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: scheme.primary,
+                              ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'PDF · JPG · PNG',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-        _buildPrintBar(context, scheme),
-      ],
+        ],
+      ),
     );
   }
 
@@ -707,17 +837,17 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
-                    ),
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
               ),
               Text(
                 'Direct IPP printing · no server',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -728,9 +858,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       onPressed: widget.onToggleTheme,
       tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
       color: scheme.onSurface,
-      icon: Icon(
-        isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-      ),
+      icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
     );
     final printerChip = _PrinterChip(
       online: online,
@@ -808,7 +936,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               onTap: _busy ? null : _pickFile,
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 36,
+                  horizontal: 20,
+                ),
                 decoration: BoxDecoration(
                   color: scheme.primary.withValues(alpha: 0.04),
                   borderRadius: BorderRadius.circular(16),
@@ -819,22 +950,25 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 ),
                 child: Column(
                   children: [
-                    Icon(Icons.upload_file_rounded,
-                        size: 42, color: scheme.primary),
+                    Icon(
+                      Icons.upload_file_rounded,
+                      size: 42,
+                      color: scheme.primary,
+                    ),
                     const SizedBox(height: 12),
                     Text(
                       'Choose a PDF or photo',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'PDF · JPG · PNG',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
+                      'PDF · JPG · PNG · or drag and drop a file here',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     FilledButton.tonalIcon(
@@ -855,8 +989,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     color: scheme.primary.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: Icon(Icons.insert_drive_file_rounded,
-                      color: scheme.primary, size: 30),
+                  child: Icon(
+                    Icons.insert_drive_file_rounded,
+                    color: scheme.primary,
+                    size: 30,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -867,10 +1004,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         _fileName ?? 'Selected file',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -878,10 +1014,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           if (_pageCount != null) '$_pageCount pages',
                           if (_fileSize != null) _humanSize(_fileSize!),
                         ].join(' · '),
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ),
@@ -929,10 +1064,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 onPressed: _busy
                     ? null
                     : () => _applyManualSelection(() {
-                          _selectedPages.addAll(
-                            List<int>.generate(total, (i) => i + 1),
-                          );
-                        }),
+                        _selectedPages.addAll(
+                          List<int>.generate(total, (i) => i + 1),
+                        );
+                      }),
                 child: const Text('Select all'),
               ),
               TextButton(
@@ -946,10 +1081,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 child: Text(
                   'Tap a page to include or exclude it',
                   textAlign: TextAlign.right,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
@@ -983,12 +1117,12 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         onTap: _busy
             ? null
             : () => _applyManualSelection(() {
-                  if (selected) {
-                    _selectedPages.remove(page);
-                  } else {
-                    _selectedPages.add(page);
-                  }
-                }),
+                if (selected) {
+                  _selectedPages.remove(page);
+                } else {
+                  _selectedPages.add(page);
+                }
+              }),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           width: 46,
@@ -1024,25 +1158,26 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.picture_as_pdf_outlined,
-                    size: 56, color: scheme.primary),
+                Icon(
+                  Icons.picture_as_pdf_outlined,
+                  size: 56,
+                  color: scheme.primary,
+                ),
                 const SizedBox(height: 14),
                 Text(
                   'Choose a document to preview',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   'PDF, JPG and PNG files can be previewed page by page '
                   'before printing.',
                   textAlign: TextAlign.center,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
                 const SizedBox(height: 18),
                 FilledButton.tonalIcon(
@@ -1074,8 +1209,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       color: scheme.primary.withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(Icons.insert_drive_file_rounded,
-                        color: scheme.primary, size: 24),
+                    child: Icon(
+                      Icons.insert_drive_file_rounded,
+                      color: scheme.primary,
+                      size: 24,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1086,9 +1224,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           _fileName ?? 'Selected document',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleSmall
+                          style: Theme.of(context).textTheme.titleSmall
                               ?.copyWith(fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 2),
@@ -1097,9 +1233,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                             if (_pageCount != null) '$_pageCount pages',
                             if (_fileSize != null) _humanSize(_fileSize!),
                           ].join(' · '),
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
+                          style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ],
@@ -1140,17 +1274,16 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.view_agenda_outlined,
-                size: 18, color: scheme.primary),
+            Icon(Icons.view_agenda_outlined, size: 18, color: scheme.primary),
             const SizedBox(width: 6),
             Text(
               total == null
                   ? 'Loading pages...'
                   : '$total page(s) · scroll vertically',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w500,
-                  ),
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ],
         ),
@@ -1222,15 +1355,17 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             if (_busy)
               const CircularProgressIndicator(strokeWidth: 2.5)
             else
-              Icon(Icons.picture_as_pdf_outlined,
-                  size: 42, color: scheme.outline),
+              Icon(
+                Icons.picture_as_pdf_outlined,
+                size: 42,
+                color: scheme.outline,
+              ),
             const SizedBox(height: 12),
             Text(
               _busy ? 'Loading pages...' : 'Preview is not available.',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.copyWith(color: scheme.onSurfaceVariant),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
           ],
         ),
@@ -1240,10 +1375,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       return Center(
         child: Text(
           'This document has no pages.',
-          style: Theme.of(context)
-              .textTheme
-              .bodyMedium
-              ?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
         ),
       );
     }
@@ -1271,12 +1405,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 padding: const EdgeInsets.fromLTRB(2, 2, 12, 12),
                 itemCount: total,
                 separatorBuilder: (_, _) => const SizedBox(height: 18),
-                itemBuilder: (context, index) => _buildPreviewPage(
-                  context,
-                  scheme,
-                  index + 1,
-                  pageWidth,
-                ),
+                itemBuilder: (context, index) =>
+                    _buildPreviewPage(context, scheme, index + 1, pageWidth),
               ),
             ),
           ),
@@ -1304,9 +1434,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   Text(
                     'Page $page',
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1318,11 +1448,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: _selectedPages.contains(page)
-                                ? scheme.primary
-                                : scheme.error,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        color: _selectedPages.contains(page)
+                            ? scheme.primary
+                            : scheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -1365,14 +1495,15 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.broken_image_outlined,
-                                  size: 34, color: scheme.error),
+                              Icon(
+                                Icons.broken_image_outlined,
+                                size: 34,
+                                color: scheme.error,
+                              ),
                               const SizedBox(height: 8),
                               Text(
                                 'Could not render page $page.',
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodyMedium
+                                style: Theme.of(context).textTheme.bodyMedium
                                     ?.copyWith(color: scheme.error),
                               ),
                               if (error != null) ...[
@@ -1382,10 +1513,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                   maxLines: 3,
                                   overflow: TextOverflow.ellipsis,
                                   textAlign: TextAlign.center,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
                                 ),
                               ],
                             ],
@@ -1415,10 +1546,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     if (pages == null) {
       body = Text(
         'Select a document to see the print order.',
-        style: Theme.of(context)
-            .textTheme
-            .bodySmall
-            ?.copyWith(color: scheme.onSurfaceVariant),
+        style: Theme.of(
+          context,
+        ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
       );
     } else {
       final order = _orderedSelection();
@@ -1432,9 +1562,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             order.isEmpty
                 ? 'No pages selected'
                 : '${order.length} page(s) will be sent in this order:',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -1448,13 +1578,16 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 )
               else
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
                     color: scheme.primary.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.2)),
+                      color: scheme.primary.withValues(alpha: 0.2),
+                    ),
                   ),
                   child: Text(
                     shown,
@@ -1470,16 +1603,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             const SizedBox(height: 8),
             Row(
               children: [
-                Icon(Icons.swap_vert_rounded,
-                    size: 16, color: scheme.primary),
+                Icon(Icons.swap_vert_rounded, size: 16, color: scheme.primary),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     'Reversed for the face-up tray, so the stack comes out in reading order.',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: scheme.primary),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: scheme.primary),
                   ),
                 ),
               ],
@@ -1506,10 +1637,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           Text(
             'Failed or interrupted jobs keep their remaining pages. '
             'Continue loads them with the saved settings, all editable.',
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
           for (var i = 0; i < _history.length; i++) ...[
@@ -1542,7 +1672,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final progress = record.status == PrintJobStatus.completed
         ? '${record.totalPages} of ${record.totalPages} page(s) sent'
         : '${record.sentPages} of ${record.totalPages} page(s) sent · '
-            '$remaining remaining';
+              '$remaining remaining';
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
       decoration: BoxDecoration(
@@ -1560,16 +1690,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   record.fileName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
               const SizedBox(width: 8),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(999),
@@ -1588,10 +1716,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           const SizedBox(height: 4),
           Text(
             progress,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
           if (record.error != null && record.error!.isNotEmpty) ...[
             const SizedBox(height: 4),
@@ -1599,10 +1726,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               record.error!,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: scheme.error),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
           ],
           Row(
@@ -1610,16 +1736,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               Expanded(
                 child: Text(
                   _formatHistoryTime(record.updatedAt),
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ),
               if (record.canResume)
                 TextButton.icon(
-                  onPressed:
-                      _busy ? null : () => _resumeRecord(record),
+                  onPressed: _busy ? null : () => _resumeRecord(record),
                   icon: const Icon(Icons.play_arrow_rounded, size: 18),
                   label: const Text('Continue'),
                 ),
@@ -1699,8 +1823,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               color: printer != null
                   ? online.background
                   : (error != null
-                      ? scheme.errorContainer.withValues(alpha: 0.5)
-                      : scheme.surfaceContainerHighest),
+                        ? scheme.errorContainer.withValues(alpha: 0.5)
+                        : scheme.surfaceContainerHighest),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
@@ -1709,8 +1833,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                   printer != null
                       ? Icons.check_circle_rounded
                       : (error != null
-                          ? Icons.error_outline_rounded
-                          : Icons.hourglass_bottom_rounded),
+                            ? Icons.error_outline_rounded
+                            : Icons.hourglass_bottom_rounded),
                   size: 18,
                   color: printer != null
                       ? online.foreground
@@ -1723,13 +1847,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         ? '${printer.makeAndModel} — ${printer.state}'
                         : (error ?? 'Checking printer...'),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: printer != null
-                              ? online.foreground
-                              : (error != null
-                                  ? scheme.error
-                                  : scheme.onSurfaceVariant),
-                          fontWeight: FontWeight.w500,
-                        ),
+                      color: printer != null
+                          ? online.foreground
+                          : (error != null
+                                ? scheme.error
+                                : scheme.onSurfaceVariant),
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
                 if (error != null)
@@ -1740,8 +1864,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     tooltip: 'Copy error and logs',
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 32, minHeight: 32),
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
                   ),
               ],
             ),
@@ -1773,10 +1899,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       null => 'Automatic duplex: not reported by the printer',
                     },
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: printer.supportsDuplex == false
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
-                        ),
+                      color: printer.supportsDuplex == false
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
                 if (printer.supportsDuplex == false)
@@ -1790,10 +1916,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           const SizedBox(height: 8),
           Text(
             'Talks directly to ${_options.printerUri}',
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -1847,8 +1972,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               onSelectionChanged: _busy
                   ? null
                   : (selection) {
-                      _update(
-                          _options.copyWith(colorMode: selection.first));
+                      _update(_options.copyWith(colorMode: selection.first));
                     },
             ),
           ),
@@ -1862,16 +1986,16 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 onTap: _busy || _options.copies <= 1
                     ? null
                     : () => _update(
-                        _options.copyWith(copies: _options.copies - 1)),
+                        _options.copyWith(copies: _options.copies - 1),
+                      ),
               ),
               Expanded(
                 child: Center(
                   child: Text(
                     '${_options.copies}',
-                    style: Theme.of(context)
-                        .textTheme
-                        .headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
@@ -1880,7 +2004,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 onTap: _busy || _options.copies >= 99
                     ? null
                     : () => _update(
-                        _options.copyWith(copies: _options.copies + 1)),
+                        _options.copyWith(copies: _options.copies + 1),
+                      ),
               ),
             ],
           ),
@@ -1894,10 +2019,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             title: const Text('Reverse page order'),
             subtitle: Text(
               'Recommended for this printer (face-up tray).',
-              style: TextStyle(
-                color: scheme.onSurfaceVariant,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
             ),
           ),
           const Divider(height: 28),
@@ -1925,10 +2047,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                     // Presets start fresh; custom starts blank (= all pages)
                     // until the user types a range.
                     _setRangeText('');
-                    _update(_options.copyWith(
-                      selection: value,
-                      pageRange: '',
-                    ));
+                    _update(_options.copyWith(selection: value, pageRange: ''));
                   },
           ),
           if (_options.selection == PageSelection.custom) ...[
@@ -1967,10 +2086,12 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 ? null
                 : (value) {
                     if (value == null) return;
-                    _update(_options.copyWith(
-                      quality: value,
-                      dpi: value == PrintQuality.high ? 600 : 300,
-                    ));
+                    _update(
+                      _options.copyWith(
+                        quality: value,
+                        dpi: value == PrintQuality.high ? 600 : 300,
+                      ),
+                    );
                   },
           ),
           const SizedBox(height: 8),
@@ -1988,10 +2109,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
             subtitle: Text(
               'Print "Page N" at the bottom-right of each page '
               '(the original document page number).',
-              style: TextStyle(
-                color: scheme.onSurfaceVariant,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
             ),
           ),
           const Divider(height: 28),
@@ -2055,10 +2173,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (message != null) ...[
-                  message,
-                  const SizedBox(height: 12),
-                ],
+                if (message != null) ...[message, const SizedBox(height: 12)],
                 if (_busy)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
@@ -2073,9 +2188,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                         Expanded(
                           child: Text(
                             _stage.isEmpty ? 'Working...' : _stage,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
+                            style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ),
@@ -2100,10 +2213,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 Text(
                   'Direct to printer · nothing leaves your network',
                   textAlign: TextAlign.center,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -2116,17 +2228,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   Widget _label(BuildContext context, String text) {
     return Text(
       text,
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
+      style: Theme.of(
+        context,
+      ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
     );
   }
 
   Widget _stepButton({required IconData icon, VoidCallback? onTap}) {
-    return IconButton.filledTonal(
-      onPressed: onTap,
-      icon: Icon(icon),
-    );
+    return IconButton.filledTonal(onPressed: onTap, icon: Icon(icon));
   }
 
   String _friendly(Object error) {
@@ -2146,9 +2255,11 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   void _log(String message) {
     final now = DateTime.now();
-    final stamp = [now.hour, now.minute, now.second]
-        .map((v) => v.toString().padLeft(2, '0'))
-        .join(':');
+    final stamp = [
+      now.hour,
+      now.minute,
+      now.second,
+    ].map((v) => v.toString().padLeft(2, '0')).join(':');
     _logs.add('$stamp  $message');
     if (_logs.length > 400) {
       _logs.removeRange(0, _logs.length - 400);
@@ -2305,9 +2416,9 @@ class _SectionCardState extends State<_SectionCard> {
         Expanded(
           child: Text(
             widget.title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
         if (widget.trailing != null) widget.trailing!,
@@ -2410,9 +2521,9 @@ class _PrinterChip extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: color,
-                    fontWeight: FontWeight.w600,
-                  ),
+                color: color,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -2453,10 +2564,7 @@ class _Banner extends StatelessWidget {
           Icon(icon, size: 18, color: textColor),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(color: textColor, fontSize: 13),
-            ),
+            child: Text(text, style: TextStyle(color: textColor, fontSize: 13)),
           ),
           if (onCopy != null) ...[
             const SizedBox(width: 8),
