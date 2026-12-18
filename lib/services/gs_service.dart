@@ -19,13 +19,28 @@ class GhostscriptService {
       '(Page ) show show grestore true } '
       '{ pop pop false } ifelse }>> setpagedevice';
 
+  static const List<String> _toolNames = [
+    'gs',
+    'pdfinfo',
+    'pdfseparate',
+    'pdfunite',
+    'pdftoppm',
+  ];
+
   static Future<Map<String, bool>> checkTools() async {
-    const popplerTools = ['pdfinfo', 'pdfseparate', 'pdfunite', 'pdftoppm'];
-    final result = <String, bool>{'gs': await _hasGhostscript()};
-    for (final tool in popplerTools) {
-      result[tool] = await _exists(tool);
+    final result = <String, bool>{};
+    for (final tool in _toolNames) {
+      result[tool] = await _isAvailable(tool);
     }
     return result;
+  }
+
+  static Future<bool> _isAvailable(String tool) async {
+    if (_bundledExecutable(tool) != null) return true;
+    for (final candidate in _pathCandidates(tool)) {
+      if (await _exists(candidate)) return true;
+    }
+    return false;
   }
 
   static Future<bool> _exists(String tool) async {
@@ -40,31 +55,60 @@ class GhostscriptService {
     }
   }
 
-  static Future<bool> _hasGhostscript() async {
-    for (final candidate in _ghostscriptCandidates) {
-      if (await _exists(candidate)) return true;
-    }
-    return false;
-  }
-
   /// Ghostscript installs `gswin64c.exe` / `gswin32c.exe` on Windows while
   /// Linux and macOS use `gs`.
-  static List<String> get _ghostscriptCandidates =>
-      Platform.isWindows ? const ['gswin64c', 'gswin32c', 'gs'] : const ['gs'];
+  static List<String> _pathCandidates(String tool) {
+    if (tool != 'gs') return [tool];
+    return Platform.isWindows
+        ? const ['gswin64c', 'gswin32c', 'gs']
+        : const ['gs'];
+  }
 
-  static String? _gsExecutable;
+  /// Portable builds can ship Ghostscript and Poppler next to the executable
+  /// in a `tools` folder (used by the Windows release artifact). Returns the
+  /// path to that bundled tool, or null when not present.
+  static String? _bundledExecutable(String tool) {
+    final sep = Platform.pathSeparator;
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final toolsDir = '$exeDir${sep}tools';
+    final ext = Platform.isWindows ? '.exe' : '';
 
-  /// Resolves the Ghostscript executable once, so callers use `gswin64c` on
-  /// Windows and plain `gs` elsewhere.
-  static Future<String> _gs() async {
-    if (_gsExecutable != null) return _gsExecutable!;
-    for (final candidate in _ghostscriptCandidates) {
+    final List<String> candidates;
+    if (tool == 'gs') {
+      candidates = [
+        '$toolsDir${sep}gs${sep}bin${sep}gswin64c$ext',
+        '$toolsDir${sep}gs${sep}bin${sep}gswin32c$ext',
+        '$toolsDir${sep}gs${sep}bin${sep}gs$ext',
+      ];
+    } else {
+      candidates = [
+        '$toolsDir${sep}poppler${sep}bin$sep$tool$ext',
+        '$toolsDir${sep}poppler${sep}Library${sep}bin$sep$tool$ext',
+      ];
+    }
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  static final Map<String, String> _resolvedPaths = {};
+
+  /// Resolves the executable once, preferring the bundled copy and then PATH.
+  static Future<String> _resolve(String tool) async {
+    final cached = _resolvedPaths[tool];
+    if (cached != null) return cached;
+
+    final bundled = _bundledExecutable(tool);
+    if (bundled != null) return _resolvedPaths[tool] = bundled;
+
+    final candidates = _pathCandidates(tool);
+    for (final candidate in candidates) {
       if (await _exists(candidate)) {
-        _gsExecutable = candidate;
-        return candidate;
+        return _resolvedPaths[tool] = candidate;
       }
     }
-    return _gsExecutable = _ghostscriptCandidates.last;
+    return _resolvedPaths[tool] = candidates.last;
   }
 
   static Directory createWorkDir() {
@@ -85,7 +129,7 @@ class GhostscriptService {
   }
 
   static Future<int> pageCount(File pdf) async {
-    final r = await Process.run('pdfinfo', [pdf.path]);
+    final r = await Process.run(await _resolve('pdfinfo'), [pdf.path]);
     if (r.exitCode != 0) {
       throw Exception('Could not read PDF: ${_clean(r.stderr)}');
     }
@@ -155,7 +199,7 @@ class GhostscriptService {
         source.path,
       ];
 
-      final r = await Process.run(await _gs(), args);
+      final r = await Process.run(await _resolve('gs'), args);
       if (r.exitCode != 0 || !await out.exists()) {
         throw Exception('Rendering failed: ${_clean(r.stderr)}');
       }
@@ -180,7 +224,7 @@ class GhostscriptService {
         source.path,
       ];
 
-      final r = await Process.run(await _gs(), args);
+      final r = await Process.run(await _resolve('gs'), args);
       if (r.exitCode != 0) {
         throw Exception('Rendering failed: ${_clean(r.stderr)}');
       }
@@ -230,7 +274,7 @@ class GhostscriptService {
     List<int> order,
     Directory workDir,
   ) async {
-    final separate = await Process.run('pdfseparate', [
+    final separate = await Process.run(await _resolve('pdfseparate'), [
       input.path,
       '${workDir.path}/src-%d.pdf',
     ]);
@@ -245,7 +289,10 @@ class GhostscriptService {
     }
 
     final out = File('${workDir.path}/ordered.pdf');
-    final unite = await Process.run('pdfunite', [...parts, out.path]);
+    final unite = await Process.run(await _resolve('pdfunite'), [
+      ...parts,
+      out.path,
+    ]);
     if (unite.exitCode != 0) {
       throw Exception('Could not reassemble PDF: ${_clean(unite.stderr)}');
     }
@@ -256,7 +303,7 @@ class GhostscriptService {
   /// of every page (N = original document page number).
   static Future<File> stampPageNumbers(File inputPdf, Directory workDir) async {
     final out = File('${workDir.path}/numbered.pdf');
-    final r = await Process.run(await _gs(), [
+    final r = await Process.run(await _resolve('gs'), [
       '-q',
       '-dBATCH',
       '-dNOPAUSE',
@@ -286,7 +333,7 @@ class GhostscriptService {
       source = await stampPageNumbers(inputPdf, workDir);
     }
     final prefix = '${workDir.path}/preview';
-    final r = await Process.run('pdftoppm', [
+    final r = await Process.run(await _resolve('pdftoppm'), [
       '-png',
       '-singlefile',
       '-f',

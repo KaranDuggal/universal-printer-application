@@ -125,17 +125,17 @@ Windows builds are produced on a `windows-latest` runner by
 2. Open **Actions → Windows build → Run workflow**.
 3. Download the `universal-printer-windows` artifact when it finishes.
 4. Extract the zip on a Windows 10/11 PC and run `myprinter.exe` from the
-   `Release` folder (keep the DLLs and `data` folder beside it).
+   `Release` folder (keep the DLLs, `data` and `tools` folders beside it).
+   The workflow bundles Ghostscript (`tools\gs`) and Poppler (`tools\poppler`)
+   inside the artifact, so no manual install or PATH setup is needed.
 
 To build locally on Windows instead, install Flutter 3.41.7 and Visual Studio
 2022 with the **Desktop development with C++** workload, then run
 `flutter config --enable-windows-desktop`, `flutter pub get` and
-`flutter build windows --release`.
-
-For real printing/preview on Windows, install **Ghostscript** (found as
-`gswin64c`) and **Poppler for Windows** (`pdfinfo`, `pdfseparate`, `pdfunite`,
-`pdftoppm`) and add both `bin` folders to `PATH`. The app looks for
-`gswin64c`/`gswin32c` first on Windows.
+`flutter build windows --release`. Local builds need Ghostscript (`gswin64c`)
+and Poppler for Windows on `PATH`, or a `tools\gs` and `tools\poppler` folder
+placed next to `myprinter.exe` in the same layout as the workflow artifact.
+The app checks its own `tools` folder first, then `PATH`.
 
 ### Self-tests
 
@@ -180,7 +180,7 @@ After testing the generated `.snap`, upload it and release the returned revision
 to the stable channel:
 
 ```bash
-snapcraft upload universal-printer_1.0.21_amd64.snap
+snapcraft upload universal-printer_1.0.22_amd64.snap
 snapcraft release universal-printer <revision> stable
 ```
 
