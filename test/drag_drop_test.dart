@@ -58,7 +58,8 @@ void main() {
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('drag_drop_test_');
-    file = File('${dir.path}/dropped.pdf')..writeAsStringSync('%PDF-1.4\n');
+    file = File('${dir.path}${Platform.pathSeparator}dropped.pdf')
+      ..writeAsStringSync('%PDF-1.4\n');
   });
 
   tearDown(() {
@@ -104,7 +105,8 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final txt = File('${dir.path}/notes.txt')..writeAsStringSync('hello');
+    final txt = File('${dir.path}${Platform.pathSeparator}notes.txt')
+      ..writeAsStringSync('hello');
 
     await tester.pumpWidget(
       MaterialApp(

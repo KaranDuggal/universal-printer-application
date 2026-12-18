@@ -9,7 +9,8 @@ void main() {
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('launch_file_test_');
-    pdf = File('${dir.path}/sample.pdf')..writeAsStringSync('%PDF-1.4');
+    pdf = File('${dir.path}${Platform.pathSeparator}sample.pdf')
+      ..writeAsStringSync('%PDF-1.4');
   });
 
   tearDown(() {
@@ -21,15 +22,13 @@ void main() {
   });
 
   test('finds a file passed as a file:// URI', () {
-    expect(
-      launchFileFromArguments([pdf.uri.toString()])?.path,
-      pdf.path,
-    );
+    expect(launchFileFromArguments([pdf.uri.toString()])?.path, pdf.path);
   });
 
   test('ignores switches and missing paths', () {
+    final missing = '${dir.path}${Platform.pathSeparator}missing.pdf';
     expect(
-      launchFileFromArguments(['--verbose', '/no/such/file.pdf', pdf.path])?.path,
+      launchFileFromArguments(['--verbose', missing, pdf.path])?.path,
       pdf.path,
     );
     expect(launchFileFromArguments(['--verbose']), isNull);
