@@ -20,9 +20,9 @@ class GhostscriptService {
       '{ pop pop false } ifelse }>> setpagedevice';
 
   static Future<Map<String, bool>> checkTools() async {
-    const tools = ['gs', 'pdfinfo', 'pdfseparate', 'pdfunite', 'pdftoppm'];
-    final result = <String, bool>{};
-    for (final tool in tools) {
+    const popplerTools = ['pdfinfo', 'pdfseparate', 'pdfunite', 'pdftoppm'];
+    final result = <String, bool>{'gs': await _hasGhostscript()};
+    for (final tool in popplerTools) {
       result[tool] = await _exists(tool);
     }
     return result;
@@ -30,11 +30,41 @@ class GhostscriptService {
 
   static Future<bool> _exists(String tool) async {
     try {
-      final r = await Process.run('which', [tool]);
+      // Windows has `where.exe`; POSIX systems use `which`.
+      final r = await Process.run(Platform.isWindows ? 'where' : 'which', [
+        tool,
+      ]);
       return r.exitCode == 0;
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<bool> _hasGhostscript() async {
+    for (final candidate in _ghostscriptCandidates) {
+      if (await _exists(candidate)) return true;
+    }
+    return false;
+  }
+
+  /// Ghostscript installs `gswin64c.exe` / `gswin32c.exe` on Windows while
+  /// Linux and macOS use `gs`.
+  static List<String> get _ghostscriptCandidates =>
+      Platform.isWindows ? const ['gswin64c', 'gswin32c', 'gs'] : const ['gs'];
+
+  static String? _gsExecutable;
+
+  /// Resolves the Ghostscript executable once, so callers use `gswin64c` on
+  /// Windows and plain `gs` elsewhere.
+  static Future<String> _gs() async {
+    if (_gsExecutable != null) return _gsExecutable!;
+    for (final candidate in _ghostscriptCandidates) {
+      if (await _exists(candidate)) {
+        _gsExecutable = candidate;
+        return candidate;
+      }
+    }
+    return _gsExecutable = _ghostscriptCandidates.last;
   }
 
   static Directory createWorkDir() {
@@ -59,8 +89,10 @@ class GhostscriptService {
     if (r.exitCode != 0) {
       throw Exception('Could not read PDF: ${_clean(r.stderr)}');
     }
-    final match = RegExp(r'^Pages:\s+(\d+)', multiLine: true)
-        .firstMatch(r.stdout as String);
+    final match = RegExp(
+      r'^Pages:\s+(\d+)',
+      multiLine: true,
+    ).firstMatch(r.stdout as String);
     if (match == null) {
       throw Exception('Could not determine page count');
     }
@@ -123,7 +155,7 @@ class GhostscriptService {
         source.path,
       ];
 
-      final r = await Process.run('gs', args);
+      final r = await Process.run(await _gs(), args);
       if (r.exitCode != 0 || !await out.exists()) {
         throw Exception('Rendering failed: ${_clean(r.stderr)}');
       }
@@ -148,7 +180,7 @@ class GhostscriptService {
         source.path,
       ];
 
-      final r = await Process.run('gs', args);
+      final r = await Process.run(await _gs(), args);
       if (r.exitCode != 0) {
         throw Exception('Rendering failed: ${_clean(r.stderr)}');
       }
@@ -206,9 +238,7 @@ class GhostscriptService {
       throw Exception('Could not split PDF: ${_clean(separate.stderr)}');
     }
 
-    final parts = [
-      for (final page in order) '${workDir.path}/src-$page.pdf',
-    ];
+    final parts = [for (final page in order) '${workDir.path}/src-$page.pdf'];
     final missing = parts.where((p) => !File(p).existsSync()).toList();
     if (missing.isNotEmpty) {
       throw Exception('Missing pages after split: ${missing.length}');
@@ -224,12 +254,9 @@ class GhostscriptService {
 
   /// Returns a copy of [inputPdf] with `Page N` stamped at the bottom-right
   /// of every page (N = original document page number).
-  static Future<File> stampPageNumbers(
-    File inputPdf,
-    Directory workDir,
-  ) async {
+  static Future<File> stampPageNumbers(File inputPdf, Directory workDir) async {
     final out = File('${workDir.path}/numbered.pdf');
-    final r = await Process.run('gs', [
+    final r = await Process.run(await _gs(), [
       '-q',
       '-dBATCH',
       '-dNOPAUSE',

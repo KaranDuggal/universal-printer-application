@@ -136,9 +136,11 @@ class _HomePageState extends State<HomePage>
       final missing = tools.entries.where((e) => !e.value).map((e) => e.key);
       if (missing.isNotEmpty) {
         _log('Missing tools: ${missing.join(', ')}');
+        final hint = Platform.isWindows
+            ? 'Install Ghostscript and Poppler for Windows and add them to PATH.'
+            : 'Install Ghostscript and poppler-utils.';
         setState(
-          () => _error =
-              'Missing required tools: ${missing.join(', ')}. Install Ghostscript and poppler-utils.',
+          () => _error = 'Missing required tools: ${missing.join(', ')}. $hint',
         );
         return;
       }

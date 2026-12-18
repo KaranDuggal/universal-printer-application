@@ -116,6 +116,27 @@ fvm flutter build linux --release
 ./build/linux/x64/release/bundle/myprinter
 ```
 
+### Windows build (GitHub Actions)
+
+Windows builds are produced on a `windows-latest` runner by
+`.github/workflows/windows-build.yml` (no Windows PC needed to build).
+
+1. Push the repository to GitHub (the workflow also runs on pushes to `main`).
+2. Open **Actions → Windows build → Run workflow**.
+3. Download the `universal-printer-windows` artifact when it finishes.
+4. Extract the zip on a Windows 10/11 PC and run `myprinter.exe` from the
+   `Release` folder (keep the DLLs and `data` folder beside it).
+
+To build locally on Windows instead, install Flutter 3.41.7 and Visual Studio
+2022 with the **Desktop development with C++** workload, then run
+`flutter config --enable-windows-desktop`, `flutter pub get` and
+`flutter build windows --release`.
+
+For real printing/preview on Windows, install **Ghostscript** (found as
+`gswin64c`) and **Poppler for Windows** (`pdfinfo`, `pdfseparate`, `pdfunite`,
+`pdftoppm`) and add both `bin` folders to `PATH`. The app looks for
+`gswin64c`/`gswin32c` first on Windows.
+
 ### Self-tests
 
 ```bash
@@ -275,7 +296,7 @@ log, ready to paste into a bug report.
 | Printer ran out of paper mid-job | The app pauses before sending the next batch and waits (up to 30 minutes) for paper to be added, the cover/jam to be cleared, or the current pages to finish. It then continues automatically — do not send the document again. |
 | A print job failed or was interrupted | Look at **Print history** at the bottom of the page and press **Continue** on the failed/interrupted job. The app reloads the original file with only the remaining pages selected and all settings restored and editable, so already-sent pages are not printed twice. Up to 8 recent jobs are kept. |
 | `client-error-bad-request` | Usually a malformed attribute. `print-quality` must be an IPP **enum** (handled in `ipp_client.dart`). |
-| `Missing required tools` | Install Ghostscript and poppler-utils (see above). |
+| `Missing required tools` | Install Ghostscript and poppler-utils (on Windows: Ghostscript + Poppler for Windows, both on `PATH`; the app finds `gswin64c`). |
 | `Could not reach printer` | Device and printer must be on the same Wi-Fi. Check the IP with `ipptool -tv ipps://<ip>:631/ipp/print get-printer-attributes.test`. |
 | Prints but wrong colour | Ensure **Black & White** is selected; the job is rendered to grayscale *and* flagged `monochrome`. |
 | Colour job prints black & white | Fixed: Ghostscript's `pwgraster` device is monochrome-only. Colour jobs now use `ppmraw` + the in-app `srgb_8` encoder (`pwg_encoder.dart`). B&W intentionally stays 1-bit. |
