@@ -45,16 +45,16 @@ void main() {
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('pdf_preview_test_');
-    file = File('${dir.path}/sample.pdf')
-      ..writeAsStringSync('%PDF-1.4\n');
+    file = File('${dir.path}/sample.pdf')..writeAsStringSync('%PDF-1.4\n');
   });
 
   tearDown(() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  testWidgets('PDF preview tab scrolls vertically through the document',
-      (tester) async {
+  testWidgets('PDF preview tab scrolls vertically through the document', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -77,41 +77,35 @@ void main() {
     await tester.tap(find.text('PDF preview'));
     await tester.pumpAndSettle();
 
-    expect(find.text('sample.pdf'), findsOneWidget);
+    expect(find.text('sample.pdf'), findsNothing);
+    expect(find.text('Change'), findsNothing);
     expect(find.text('Page 1'), findsOneWidget);
     expect(find.text('Selected for printing'), findsWidgets);
-    expect(find.text('100%'), findsOneWidget);
-
-    // Zoom in, zoom out and reset.
+    // Zoom percentage label and Refresh button are gone; zoom buttons float.
+    expect(find.text('100%'), findsNothing);
+    expect(find.text('Refresh'), findsNothing);
     await tester.tap(find.byTooltip('Zoom in'));
     await tester.pumpAndSettle();
-    expect(find.text('125%'), findsOneWidget);
     await tester.tap(find.byTooltip('Zoom in'));
     await tester.pumpAndSettle();
-    expect(find.text('150%'), findsOneWidget);
     await tester.tap(find.byTooltip('Zoom out'));
     await tester.pumpAndSettle();
-    expect(find.text('125%'), findsOneWidget);
     await tester.tap(find.byTooltip('Reset zoom'));
     await tester.pumpAndSettle();
-    expect(find.text('100%'), findsOneWidget);
     await tester.tap(find.byTooltip('Zoom out'));
     await tester.pumpAndSettle();
-    expect(find.text('75%'), findsOneWidget);
+    expect(find.text('%'), findsNothing);
 
     final list = find.byType(ListView);
     expect(list, findsOneWidget);
     expect(tester.widget<ListView>(list).scrollDirection, Axis.vertical);
-    expect(find.text('5 page(s) · scroll vertically'), findsOneWidget);
+    expect(find.text('5 page(s) · scroll vertically'), findsNothing);
 
     // Scroll down until the last page is built and visible.
     await tester.scrollUntilVisible(
       find.text('Page 5'),
       250,
-      scrollable: find.descendant(
-        of: list,
-        matching: find.byType(Scrollable),
-      ),
+      scrollable: find.descendant(of: list, matching: find.byType(Scrollable)),
     );
     await tester.pumpAndSettle();
 
@@ -119,8 +113,9 @@ void main() {
     expect(service.requestedPreviewPages, containsAll(<int>[1, 5]));
   });
 
-  testWidgets('preview tab offers a way back to print settings',
-      (tester) async {
+  testWidgets('preview tab offers a way back to print settings', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 2200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -155,18 +150,16 @@ void main() {
     expect(find.text('Print order'), findsOneWidget);
   });
 
-  testWidgets('preview tab shows an empty state before a file is chosen',
-      (tester) async {
+  testWidgets('preview tab shows an empty state before a file is chosen', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 2200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     await tester.pumpWidget(
       MaterialApp(
-        home: HomePage(
-          service: _FakePreviewService(),
-          bootstrapOnStart: false,
-        ),
+        home: HomePage(service: _FakePreviewService(), bootstrapOnStart: false),
       ),
     );
     await tester.pumpAndSettle();

@@ -141,10 +141,12 @@ void main() {
       // Preview tab shows only the active file and lists every uploaded file.
       await tester.tap(find.text('PDF preview'));
       await tester.pumpAndSettle();
-      expect(find.text('2 files'), findsOneWidget);
+      expect(find.text('2 files'), findsNothing);
+      expect(find.text('Change'), findsNothing);
+      expect(find.text('Document'), findsNothing);
       expect(
         find.text('first.pdf · 2 page(s) · scroll vertically'),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey('preview-file-first.pdf')),
@@ -164,7 +166,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.text('second.pdf · 3 page(s) · scroll vertically'),
-        findsOneWidget,
+        findsNothing,
       );
       expect(find.text('second.pdf · Page 1'), findsOneWidget);
       expect(find.text('second.pdf · Page 3'), findsOneWidget);
@@ -235,7 +237,7 @@ void main() {
     await tester.tap(find.text('PDF preview'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text('2 files'), findsOneWidget);
+    expect(find.byKey(const ValueKey('preview-file-strip')), findsOneWidget);
   });
 
   testWidgets('each file has independent page settings and select all/clear', (
@@ -473,7 +475,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text('second.pdf · 3 page(s) · scroll vertically'),
-      findsOneWidget,
+      findsNothing,
     );
     expect(find.text('second.pdf · Page 1'), findsOneWidget);
     expect(find.text('first.pdf · Page 1'), findsNothing);
@@ -707,6 +709,71 @@ void main() {
     expect(scrollable.position.pixels, greaterThan(0));
     // The vertical page must not scroll while the wheel is over the strip.
     expect(pageScrollable.position.pixels, pageOffsetBefore);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('preview file strip scrolls horizontally with mouse wheel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final files = [
+      for (final name in [
+        'annual-report-2025.pdf',
+        'budget-forecast.pdf',
+        'meeting-notes.pdf',
+        'project-plan.pdf',
+      ])
+        File('${dir.path}${Platform.pathSeparator}$name')
+          ..writeAsStringSync('%PDF-1.4\n'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomePage(service: _FakeMultiService(), bootstrapOnStart: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _dropFiles(tester, files);
+
+    await tester.tap(find.text('PDF preview'));
+    await tester.pumpAndSettle();
+
+    final strip = find.byKey(const ValueKey('preview-file-strip'));
+    expect(strip, findsOneWidget);
+    expect(
+      find.ancestor(of: strip, matching: find.byType(Scrollbar)),
+      findsOneWidget,
+    );
+    final horizontal = tester.state<ScrollableState>(
+      find.descendant(of: strip, matching: find.byType(Scrollable)),
+    );
+    expect(horizontal.position.pixels, 0);
+
+    // No file summary/change controls remain on the preview tab.
+    expect(find.text('4 files'), findsNothing);
+    expect(find.text('Change'), findsNothing);
+    expect(find.byIcon(Icons.swap_horiz), findsNothing);
+
+    // On a narrow phone the page-settings action is a compact icon button on
+    // the same row as the chips, not wrapped below them, so chips keep width.
+    final settingsButton = find.byKey(const ValueKey('preview-page-settings'));
+    expect(settingsButton, findsOneWidget);
+    expect(find.text('Print settings'), findsNothing);
+    expect(tester.getRect(settingsButton).left, greaterThan(300));
+    expect(
+      tester.getRect(settingsButton).top,
+      closeTo(tester.getRect(strip).top, 8),
+    );
+    expect(tester.getRect(strip).width, greaterThan(250));
+
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(tester.getCenter(strip)));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 80)));
+    await tester.pumpAndSettle();
+    expect(horizontal.position.pixels, greaterThan(0));
     expect(tester.takeException(), isNull);
   });
 }

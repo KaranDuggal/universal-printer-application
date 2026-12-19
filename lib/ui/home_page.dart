@@ -58,6 +58,7 @@ class _HomePageState extends State<HomePage>
   int? _activeDocument;
   final ScrollController _previewScrollController = ScrollController();
   final ScrollController _settingsFileScrollController = ScrollController();
+  final ScrollController _previewFileScrollController = ScrollController();
   double _previewZoom = 1.0;
   static const double _minPreviewZoom = 0.5;
   static const double _maxPreviewZoom = 3.0;
@@ -138,6 +139,7 @@ class _HomePageState extends State<HomePage>
     _tabs.dispose();
     _previewScrollController.dispose();
     _settingsFileScrollController.dispose();
+    _previewFileScrollController.dispose();
     _hostController.dispose();
     _rangeController.dispose();
     for (final doc in _documents) {
@@ -1702,22 +1704,7 @@ class _HomePageState extends State<HomePage>
       );
     }
 
-    final docs = _documents;
-    final single = docs.length == 1;
-    final active = docs[_activeDocumentIndex];
-    final anyMissing = docs.any((doc) => doc.pageCount == null);
-    final totalSize = docs.fold<int>(0, (sum, doc) => sum + (doc.size ?? 0));
-    final meta = single
-        ? [
-            if (docs.first.pageCount != null) '${docs.first.pageCount} pages',
-            if (docs.first.size != null) _humanSize(docs.first.size!),
-          ].join(' · ')
-        : [
-            if (active.pageCount != null)
-              '${active.name} · ${active.pageCount} pages',
-            if (!anyMissing) '$_totalPages pages total',
-            if (totalSize > 0) _humanSize(totalSize),
-          ].join(' · ');
+    final single = _documents.length == 1;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(horizontalPadding, 8, horizontalPadding, 24),
@@ -1729,58 +1716,32 @@ class _HomePageState extends State<HomePage>
             children: [
               Row(
                 children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      single
-                          ? Icons.insert_drive_file_rounded
-                          : Icons.folder_copy_rounded,
-                      color: scheme.primary,
-                      size: 24,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          single ? docs.first.name : '${docs.length} files',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          meta,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                  ),
+                  if (!single)
+                    Expanded(child: _buildPreviewFileSelector(context, scheme))
+                  else
+                    const Spacer(),
                   const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _pickFile,
-                    icon: const Icon(Icons.swap_horiz, size: 18),
-                    label: const Text('Change'),
+                  // The strip reserves 8 px below the chips for its scrollbar,
+                  // so lift the button to line up with the chip centers.
+                  Transform.translate(
+                    offset: const Offset(0, -4),
+                    child: _buildPageSettingsButton(context),
                   ),
                 ],
               ),
-              if (!single) ...[
-                const SizedBox(height: 10),
-                _buildPreviewFileSelector(context, scheme),
-              ],
               const SizedBox(height: 12),
-              _buildPreviewToolbar(context, scheme),
-              const SizedBox(height: 12),
-              Expanded(child: _buildPreviewList(context, scheme)),
+              Expanded(
+                child: Stack(
+                  children: [
+                    Positioned.fill(child: _buildPreviewList(context, scheme)),
+                    Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: _buildFloatingZoomControls(scheme),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -1789,30 +1750,10 @@ class _HomePageState extends State<HomePage>
   }
 
   Widget _buildPreviewFileSelector(BuildContext context, ColorScheme scheme) {
-    final index = _activeDocumentIndex;
-    return SizedBox(
-      height: 42,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _documents.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, i) {
-          final doc = _documents[i];
-          return ChoiceChip(
-            key: ValueKey('preview-file-${doc.name}'),
-            label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 200),
-              child: Text(
-                doc.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            selected: i == index,
-            onSelected: _busy ? null : (_) => _selectActiveDocument(i),
-          );
-        },
-      ),
+    return _buildFileChipStrip(
+      stripKey: 'preview-file-strip',
+      keyPrefix: 'preview-file',
+      controller: _previewFileScrollController,
     );
   }
 
@@ -1822,37 +1763,38 @@ class _HomePageState extends State<HomePage>
     setState(() => _previewZoom = next);
   }
 
-  Widget _buildPreviewToolbar(BuildContext context, ColorScheme scheme) {
-    final single = _documents.length == 1;
-    final active = _documents[_activeDocumentIndex];
-    final total = active.pageCount;
-    final label = total == null
-        ? 'Loading pages...'
-        : single
-        ? '$total page(s) · scroll vertically'
-        : '${active.name} · $total page(s) · scroll vertically';
-    return Wrap(
-      spacing: 10,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.view_agenda_outlined, size: 18, color: scheme.primary),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ],
+  Widget _buildPageSettingsButton(BuildContext context) {
+    void openSettings() => _tabs.animateTo(0);
+    // On narrow phones use an icon-only tonal button so the file chips keep
+    // usable width in the same row instead of being squeezed by the label.
+    if (_isCompact(context)) {
+      return IconButton.filledTonal(
+        key: const ValueKey('preview-page-settings'),
+        tooltip: 'Print settings',
+        onPressed: openSettings,
+        icon: const Icon(Icons.tune_rounded, size: 20),
+      );
+    }
+    return FilledButton.tonalIcon(
+      key: const ValueKey('preview-page-settings'),
+      onPressed: openSettings,
+      icon: const Icon(Icons.tune_rounded, size: 18),
+      label: const Text('Print settings'),
+    );
+  }
+
+  Widget _buildFloatingZoomControls(ColorScheme scheme) {
+    return Material(
+      elevation: 4,
+      color: scheme.surface,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: scheme.outlineVariant),
         ),
-        Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             IconButton(
@@ -1861,24 +1803,6 @@ class _HomePageState extends State<HomePage>
                   ? () => _setPreviewZoom(_previewZoom - _previewZoomStep)
                   : null,
               icon: const Icon(Icons.zoom_out_rounded),
-            ),
-            Container(
-              constraints: const BoxConstraints(minWidth: 52),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                '${(_previewZoom * 100).round()}%',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: scheme.primary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
             ),
             IconButton(
               tooltip: 'Zoom in',
@@ -1896,17 +1820,7 @@ class _HomePageState extends State<HomePage>
             ),
           ],
         ),
-        TextButton.icon(
-          onPressed: _busy ? null : () => _loadPreview(reloadAll: true),
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Refresh'),
-        ),
-        FilledButton.tonalIcon(
-          onPressed: () => _tabs.animateTo(0),
-          icon: const Icon(Icons.tune_rounded, size: 18),
-          label: const Text('Print settings'),
-        ),
-      ],
+      ),
     );
   }
 
@@ -2581,6 +2495,70 @@ class _HomePageState extends State<HomePage>
     }
   }
 
+  /// Horizontal single-row file chips used by both Settings and PDF Preview.
+  /// Vertical mouse-wheel deltas scroll the strip horizontally and are claimed
+  /// so the surrounding page does not scroll vertically.
+  Widget _buildFileChipStrip({
+    required String stripKey,
+    required String keyPrefix,
+    required ScrollController controller,
+  }) {
+    final index = _activeDocumentIndex;
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is! PointerScrollEvent) return;
+        final delta = event.scrollDelta;
+        if (delta.dy == 0) return;
+        GestureBinding.instance.pointerSignalResolver.register(event, (
+          resolved,
+        ) {
+          if (resolved is! PointerScrollEvent || !controller.hasClients) return;
+          final position = controller.position;
+          final next = (position.pixels + delta.dy).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          );
+          if (next != position.pixels) {
+            controller.jumpTo(next);
+          }
+        });
+      },
+      child: Scrollbar(
+        controller: controller,
+        thumbVisibility: true,
+        thickness: 4,
+        radius: const Radius.circular(2),
+        scrollbarOrientation: ScrollbarOrientation.bottom,
+        child: SingleChildScrollView(
+          key: ValueKey(stripKey),
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          physics: const ClampingScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < _documents.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                ChoiceChip(
+                  key: ValueKey('$keyPrefix-${_documents[i].name}'),
+                  label: Text(
+                    _documents[i].name,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.visible,
+                  ),
+                  selected: i == index,
+                  onSelected: _busy ? null : (_) => _selectActiveDocument(i),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSettingsCard(BuildContext context, ColorScheme scheme) {
     final docs = _documents;
     if (docs.isEmpty) {
@@ -2611,67 +2589,10 @@ class _HomePageState extends State<HomePage>
               ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),
-            Listener(
-              onPointerSignal: (event) {
-                if (event is! PointerScrollEvent) return;
-                final delta = event.scrollDelta;
-                if (delta.dy == 0) return;
-                // Claim the pointer signal through the resolver so ancestor
-                // vertical scrollables (the Print page) don't also scroll.
-                // Vertical wheel movement over the strip maps to horizontal
-                // scrolling of the file chips.
-                GestureBinding.instance.pointerSignalResolver.register(event, (
-                  resolved,
-                ) {
-                  if (resolved is! PointerScrollEvent ||
-                      !_settingsFileScrollController.hasClients) {
-                    return;
-                  }
-                  final position = _settingsFileScrollController.position;
-                  final next = (position.pixels + delta.dy).clamp(
-                    position.minScrollExtent,
-                    position.maxScrollExtent,
-                  );
-                  if (next != position.pixels) {
-                    _settingsFileScrollController.jumpTo(next);
-                  }
-                });
-              },
-              child: Scrollbar(
-                controller: _settingsFileScrollController,
-                thumbVisibility: true,
-                thickness: 4,
-                radius: const Radius.circular(2),
-                scrollbarOrientation: ScrollbarOrientation.bottom,
-                child: SingleChildScrollView(
-                  key: const ValueKey('settings-file-strip'),
-                  controller: _settingsFileScrollController,
-                  scrollDirection: Axis.horizontal,
-                  physics: const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < docs.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        ChoiceChip(
-                          key: ValueKey('settings-file-${docs[i].name}'),
-                          label: Text(
-                            docs[i].name,
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.visible,
-                          ),
-                          selected: i == index,
-                          onSelected: _busy
-                              ? null
-                              : (_) => _selectActiveDocument(i),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
+            _buildFileChipStrip(
+              stripKey: 'settings-file-strip',
+              keyPrefix: 'settings-file',
+              controller: _settingsFileScrollController,
             ),
             const SizedBox(height: 8),
             Container(
