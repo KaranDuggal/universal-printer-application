@@ -1,5 +1,6 @@
 linux build command
 ./tool/snap-pack-via-proxy.sh --verbose
+clear && flutter clean && flutter pub get && flutter build linux --release
 
 
 upload snap

@@ -221,9 +221,15 @@ The window has two centered tabs:
 - **PDF preview** — full document preview you can scroll through vertically
   before printing.
 
-1. **Choose a PDF or photo** (JPG/PNG), or drag and drop a file onto the
-   Print tab. A drop overlay confirms when a dragged file can be released.
-2. Open the **PDF preview** tab to check the document. Pages are stacked
+1. **Choose one or more PDFs or photos** (JPG/PNG), or drag and drop files
+   onto the Print tab. A drop overlay confirms when dragged files can be
+   released. Multiple files are listed under **Document**; use **Add files**
+   to append more or **Change** to replace the list.
+2. Open the **PDF preview** tab to check the document. With multiple files,
+   the preview shows the currently active file (the same file selected in
+   **Document** / **Settings**) and includes a chip selector of all uploaded
+   files so you can switch between them directly. Switching files in the
+   preview also updates the active file in the Print tab. Pages are stacked
    vertically — scroll down through all pages. Use the **Zoom in / Zoom out**
    controls (50%–300%, with **Reset zoom**) to enlarge a page; zoomed pages can
    be panned horizontally. Each page is rendered lazily (only when it comes
@@ -236,11 +242,38 @@ The window has two centered tabs:
 4. Pick **paper size**, **Color / Black & White**, **copies**.
 5. Leave **Reverse page order** on for this printer (face-up tray).
 6. Optionally set a **page range** (`1-3, 5, 8-10`) and **odds/evens**.
-7. In **Pages to print**, every page is a checkbox. The filter sets the initial
-   ticks; tap any page to include or exclude it. This is also how you can print
-   a one-off subset. Changing the filter or range resets the ticks. The
-   selection is per session.
-8. Press **Print**.
+   With multiple files, the **Settings** card shows a chip for each file
+   (and you can also tap a file in the **Document** card). Choose a file to
+   edit its own full settings. Inside the Settings card below the file
+   selector, the layout is two columns: the left column has **Paper size**,
+   **Color**, **Copies**, **Reverse page order**, **Quality**, **Page numbers**
+   and the **Pages** dropdown (with **Page range** when custom); the right
+   column has the **Pages to print** section with Select all/Clear and the
+   page tiles. Both columns share the same height, and the page-number grid
+   fills the remaining space in its card and scrolls internally. Each file
+   keeps these settings independently and the printer connection stays
+   shared. On narrow phones the two Settings columns stack;
+   the Print tab itself uses a single-column card layout on every screen size.
+
+   With multiple files, turn on **Apply same settings to all files** in the
+   Settings card to keep every file on one shared set of print settings.
+   Turning it on copies the selected file's settings to every file and
+   **replaces existing per-file page selections** using the shared page
+   filter/range (each file still applies that filter to its own page count).
+   While enabled, any settings change, page dropdown/range change, manual page
+   tap, Select all or Clear applies to every file; newly added files inherit
+   the shared settings. Turn the toggle off to return to independent per-file
+   editing without changing the current settings.
+7. In **Settings**, choose the file's **Pages** option on the left and use the
+   **Pages to print** tiles on the right. With multiple files, selecting a file
+   shows its own Pages dropdown, Page range, Select all/Clear controls and page
+   tiles. Tap any page to include or exclude it (that file switches to *Custom
+   page range*). This is also how you can print a one-off subset. Changing a
+   file's filter or range resets only that file's ticks. The selection is per
+   session.
+8. Press **Print**. Multiple files are sent to the printer one after another in
+   the order they appear in the Document list; each file gets its own print
+   history entry.
 
 If a job fails or the app is closed mid-print, use **Print history → Continue**
 instead of re-selecting pages manually; it reloads only the remaining pages.
@@ -279,7 +312,9 @@ Android the built-in `PdfRenderer` draws the same label on the page bitmap.
 
 The preview is rendered on the device as you scroll, one page at a time, with
 the same renderer used for printing (poppler/Ghostscript on desktop,
-`PdfRenderer` on Android). Pages are stacked in a vertical scrolling list with
+`PdfRenderer` on Android). With multiple files it follows the active file and
+shows a horizontal selector for all uploaded files at the top. Pages are
+stacked in a vertical scrolling list with
 a page label, a *Selected for printing* / *Not selected for printing* marker, a
 scrollbar, and a **Refresh** button after changing preview options. The zoom
 controls scale pages from 50% to 300% in 25% steps; when zoomed wider than the
