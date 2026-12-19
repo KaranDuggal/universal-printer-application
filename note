@@ -4,7 +4,7 @@ clear && flutter clean && flutter pub get && flutter build linux --release
 
 
 upload snap
-snapcraft upload ./universal-printer_1.0.21_amd64.snap --release=stable
+snapcraft upload ./universal-printer_1.0.22_amd64.snap --release=stable
 
 android build
 clear && flutter clean && flutter pub get && flutter build apk
